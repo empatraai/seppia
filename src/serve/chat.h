@@ -44,6 +44,8 @@ class ChatService {
 
     void handle_completions(const httplib::Request& req, httplib::Response& res);
     void handle_responses(const httplib::Request& req, httplib::Response& res);
+    void handle_messages(const httplib::Request& req, httplib::Response& res);
+    void handle_count_tokens(const httplib::Request& req, httplib::Response& res);
     Json load_stored_response(const std::string& id);
     void close();
 
@@ -53,6 +55,8 @@ class ChatService {
                        Json chat_messages, bool store, Json metadata, bool parallel);
     void start_background(const std::string& id, ChatRequest request, Json chat_messages,
                           bool store, Json metadata, bool parallel);
+    void run_messages(const httplib::Request& req, httplib::Response& res, ChatRequest request,
+                      bool thinking);
     Json load_stored_messages(const std::string& id);
     void store_response(const std::string& id, Json messages, Json response);
 

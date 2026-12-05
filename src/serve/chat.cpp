@@ -1,5 +1,6 @@
 #include "serve/chat.h"
 
+#include "serve/anthropic.h"
 #include "serve/responses.h"
 
 #include "core/host/log.h"
@@ -876,6 +877,281 @@ void ChatService::start_background(const std::string& id, ChatRequest request, J
             store_response(id, std::move(messages), response);
         }
     }).detach();
+}
+
+
+void ChatService::handle_messages(const httplib::Request& req, httplib::Response& res) {
+    if (!req.has_header("Content-Length") && !req.has_header("Transfer-Encoding")) {
+        res.set_header("Connection", "close");
+        send_error(res, 411, "Content-Length required");
+        return;
+    }
+    ChatRequest parsed;
+    bool thinking = false;
+    try {
+        Json body = Json::parse(req.body);
+        const Json chat_body = anthropic_to_chat_body(body);
+        const Json* think = body.contains("thinking") ? &body["thinking"] : nullptr;
+        thinking = think != nullptr && think->is_object() && think->value("type", "") == "enabled";
+        parsed = parse_request(chat_body, fmt_, max_model_len_, sampling_defaults_, image_options_);
+    } catch (const Json::parse_error& e) {
+        send_error(res, 400, std::string("invalid JSON body: ") + e.what());
+        return;
+    } catch (const BadRequest& e) {
+        send_error(res, e.status, e.what(), e.param);
+        return;
+    } catch (const text::ChatError& e) {
+        send_error(res, 400, e.what(), e.param);
+        return;
+    } catch (const std::exception& e) {
+        log::error(std::string("messages error: ") + e.what());
+        send_error(res, 500, std::string("internal error: ") + e.what());
+        return;
+    }
+    try {
+        run_messages(req, res, std::move(parsed), thinking);
+    } catch (const std::exception& e) {
+        log::error(std::string("messages error: ") + e.what());
+        send_error(res, 500, std::string("internal error: ") + e.what());
+    }
+}
+
+void ChatService::handle_count_tokens(const httplib::Request& req, httplib::Response& res) {
+    try {
+        const Json body = Json::parse(req.body);
+        const ChatRequest parsed =
+            parse_request(anthropic_to_chat_body(body), fmt_, max_model_len_, sampling_defaults_,
+                          image_options_);
+        send_json(res, 200, Json{{"input_tokens", static_cast<int64_t>(parsed.prompt_ids.size())}});
+    } catch (const std::exception& e) {
+        send_error(res, 400, std::string("invalid request: ") + e.what());
+    }
+}
+
+void ChatService::run_messages(const httplib::Request& req, httplib::Response& res,
+                               ChatRequest request, bool thinking) {
+    auto job = std::make_shared<Job>(std::move(request.prompt_ids), request.max_new_tokens,
+                                     request.sampling, std::move(request.images));
+    if (!scheduler_.submit(job)) {
+        res.set_header("Retry-After", "1");
+        send_error(res, 503, "server busy: request queue is full");
+        return;
+    }
+    text::StreamOptions stream_opts;
+    stream_opts.stop = std::move(request.stop);
+    stream_opts.accumulate = !request.stream;
+    text::StreamParser parser = fmt_.parser(request.prefill_ids, std::move(stream_opts));
+    auto x = std::make_shared<Exchange>(std::move(job), std::move(parser), request.stream,
+                                        request.include_usage);
+    const int prompt_tokens = static_cast<int>(x->job->prompt_ids.size());
+    const std::string message_id = new_message_id();
+
+    if (!x->stream) {
+        try {
+            pump(*x, [&req] { return req.is_connection_closed(); }, [](std::vector<text::Delta>&) {});
+        } catch (const ClientDisconnected&) {
+            scheduler_.withdraw(x->job);
+            res.set_header("Connection", "close");
+            send_error(res, 500, "client disconnected");
+            return;
+        }
+        log_completion(*x);
+        if (x->failure.has_value()) {
+            send_error(res, 500, *x->failure);
+            return;
+        }
+        send_json(res, 200,
+                  anthropic_message_json(message_id, model_id_, x->parser.result(), prompt_tokens,
+                                         x->parser.num_tokens(), thinking));
+        return;
+    }
+
+    struct State {
+        std::shared_ptr<Exchange> x;
+        std::atomic<bool> cancelled{false};
+        std::atomic<bool> started{false};
+        std::string id;
+        int next_index = 0;
+        bool thinking_open = false;
+        int thinking_index = 0;
+        bool text_open = false;
+        int text_index = 0;
+        std::string text;
+        struct Tool {
+            int index = 0;
+            int block_index = 0;
+            std::string id;
+            std::string name;
+            std::string args;
+            bool open = false;
+        };
+        std::vector<Tool> tools;
+        bool thinking = false;
+    };
+    auto st = std::make_shared<State>();
+    st->x = x;
+    st->id = message_id;
+    st->thinking = thinking;
+
+    auto emit = [](SseTransport& transport, std::string_view type, Json payload) {
+        transport.write(anthropic_sse(type, std::move(payload)));
+    };
+
+    res.set_header("Cache-Control", "no-cache");
+    res.set_chunked_content_provider(
+        "text/event-stream",
+        [this, st, prompt_tokens, emit](std::size_t, httplib::DataSink& sink) -> bool {
+            try {
+                if (st->started.exchange(true, std::memory_order_acq_rel)) {
+                    sink.done();
+                    return true;
+                }
+                Exchange& ex = *st->x;
+                SseTransport transport(sink, st->cancelled);
+                emit(transport, "message_start",
+                     Json{{"type", "message_start"},
+                          {"message", Json{{"id", st->id},
+                                           {"type", "message"},
+                                           {"role", "assistant"},
+                                           {"model", model_id_},
+                                           {"content", Json::array()},
+                                           {"stop_reason", nullptr},
+                                           {"stop_sequence", nullptr},
+                                           {"usage", Json{{"input_tokens", prompt_tokens},
+                                                          {"output_tokens", 0}}}}}});
+                emit(transport, "ping", Json{{"type", "ping"}});
+
+                auto close_thinking = [&] {
+                    if (!st->thinking_open) return;
+                    st->thinking_open = false;
+                    emit(transport, "content_block_stop", Json{{"type", "content_block_stop"},
+                                                               {"index", st->thinking_index}});
+                };
+                auto close_text = [&] {
+                    if (!st->text_open) return;
+                    st->text_open = false;
+                    emit(transport, "content_block_stop", Json{{"type", "content_block_stop"},
+                                                               {"index", st->text_index}});
+                };
+
+                try {
+                    pump(ex, [&] { return transport.poll(); },
+                         [&](std::vector<text::Delta>& deltas) {
+                             for (const text::Delta& d : text::merge_deltas(deltas)) {
+                                 if (!d.reasoning_content.empty()) {
+                                     if (!st->thinking_open) {
+                                         st->thinking_open = true;
+                                         st->thinking_index = st->next_index++;
+                                         emit(transport, "content_block_start",
+                                              Json{{"type", "content_block_start"},
+                                                   {"index", st->thinking_index},
+                                                   {"content_block", Json{{"type", "thinking"},
+                                                                          {"thinking", ""}}}});
+                                     }
+                                     emit(transport, "content_block_delta",
+                                          Json{{"type", "content_block_delta"},
+                                               {"index", st->thinking_index},
+                                               {"delta", Json{{"type", "thinking_delta"},
+                                                              {"thinking", d.reasoning_content}}}});
+                                 }
+                                 if (!d.content.empty()) {
+                                     close_thinking();
+                                     if (!st->text_open) {
+                                         st->text_open = true;
+                                         st->text_index = st->next_index++;
+                                         emit(transport, "content_block_start",
+                                              Json{{"type", "content_block_start"},
+                                                   {"index", st->text_index},
+                                                   {"content_block", Json{{"type", "text"},
+                                                                          {"text", ""}}}});
+                                     }
+                                     st->text += d.content;
+                                     emit(transport, "content_block_delta",
+                                          Json{{"type", "content_block_delta"},
+                                               {"index", st->text_index},
+                                               {"delta", Json{{"type", "text_delta"},
+                                                              {"text", d.content}}}});
+                                 }
+                                 if (d.tool_call.has_value()) {
+                                     const text::ToolCallDelta& tc = *d.tool_call;
+                                     close_thinking();
+                                     close_text();
+                                     State::Tool* item = nullptr;
+                                     for (auto& candidate : st->tools) {
+                                         if (candidate.block_index == tc.index) item = &candidate;
+                                     }
+                                     if (item == nullptr) {
+                                         st->tools.push_back(State::Tool{});
+                                         item = &st->tools.back();
+                                         item->block_index = tc.index;
+                                         item->index = st->next_index++;
+                                         if (tc.id.has_value()) item->id = *tc.id;
+                                         if (tc.name.has_value()) item->name = *tc.name;
+                                         item->open = true;
+                                         emit(transport, "content_block_start",
+                                              Json{{"type", "content_block_start"},
+                                                   {"index", item->index},
+                                                   {"content_block",
+                                                    Json{{"type", "tool_use"},
+                                                         {"id", item->id},
+                                                         {"name", item->name},
+                                                         {"input", Json::object()}}}});
+                                     }
+                                     if (!tc.arguments.empty()) {
+                                         item->args += tc.arguments;
+                                         emit(transport, "content_block_delta",
+                                              Json{{"type", "content_block_delta"},
+                                                   {"index", item->index},
+                                                   {"delta", Json{{"type", "input_json_delta"},
+                                                                  {"partial_json", tc.arguments}}}});
+                                     }
+                                 }
+                             }
+                         });
+                } catch (const ClientDisconnected&) {
+                    scheduler_.withdraw(ex.job);
+                    log_disconnect(ex);
+                    return false;
+                }
+                log_completion(ex);
+                const text::Completion result = ex.parser.result();
+                try {
+                    close_thinking();
+                    close_text();
+                    for (const State::Tool& item : st->tools) {
+                        emit(transport, "content_block_stop",
+                             Json{{"type", "content_block_stop"}, {"index", item.index}});
+                    }
+                    emit(transport, "message_delta",
+                         Json{{"type", "message_delta"},
+                              {"delta", Json{{"stop_reason", anthropic_message_json(
+                                                             st->id, model_id_, result, prompt_tokens,
+                                                             ex.parser.num_tokens(), false)["stop_reason"]},
+                                             {"stop_sequence", nullptr}}},
+                              {"usage", Json{{"output_tokens", ex.parser.num_tokens()}}}});
+                    emit(transport, "message_stop", Json{{"type", "message_stop"}});
+                } catch (const ClientDisconnected&) {
+                    return false;
+                }
+                sink.done();
+                return true;
+            } catch (const std::exception& e) {
+                st->cancelled.store(true, std::memory_order_release);
+                scheduler_.withdraw(st->x->job);
+                log::error(std::string("messages stream error: ") + e.what());
+                return false;
+            } catch (...) {
+                st->cancelled.store(true, std::memory_order_release);
+                scheduler_.withdraw(st->x->job);
+                log::error("messages stream error: unknown exception");
+                return false;
+            }
+        },
+        [this, st](bool success) {
+            if (!success || !st->started.load(std::memory_order_acquire)) {
+                scheduler_.withdraw(st->x->job);
+            }
+        });
 }
 
 Json ChatService::load_stored_response(const std::string& id) {

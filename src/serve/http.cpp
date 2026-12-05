@@ -121,6 +121,14 @@ struct Server::Impl {
 
     void handle_post(const httplib::Request& req, httplib::Response& res) {
         const std::string path = route_path(req);
+        if (path == "/v1/messages") {
+            chat.handle_messages(req, res);
+            return;
+        }
+        if (path == "/v1/messages/count_tokens") {
+            chat.handle_count_tokens(req, res);
+            return;
+        }
         if (path == "/v1/responses") {
             chat.handle_responses(req, res);
             return;

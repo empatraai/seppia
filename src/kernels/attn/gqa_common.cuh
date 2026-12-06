@@ -168,7 +168,7 @@ __device__ __forceinline__ void gqa_tc_load_seal_row(
     uint16_t* dst, int row, const void* __restrict__ cache, const void* __restrict__ aux_cache,
     const void* __restrict__ sink, const void* __restrict__ win, int kv_heads, int g, int tok,
     int boundary, const uint16_t* __restrict__ lut, int lane, int& cached_bi, float (&mu0)[4],
-    float (&mu1)[4]) {
+    float (&mu1)[4], uint64_t pol = 0) {
     if (tok < 0) {
         gqa_tc_store_zero_row(dst, row, lane);
         return;

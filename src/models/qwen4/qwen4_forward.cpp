@@ -69,17 +69,21 @@ struct PhaseTimer {
 };
 
 void loop_phase_prof_report() {
+    static const char* const k_phase[4] = {"core", "moe", "select", "attn"};
     LoopPhaseProf& prof = loop_phase_prof();
     if (!prof.on) return;
     for (int k = 0; k < 2; ++k) {
-        for (int p = 0; p < 2; ++p) {
-            if (prof.hits[k][p] == 0) continue;
+        for (int p = 0; p < 4; ++p) {
+            if (prof.hits[k][p] == 0) {
+                prof.ms[k][p] = 0.0;
+                continue;
+            }
             std::printf("[loopprof] %s %s total=%.1f ms visits=%d avg=%.2f ms\n",
-                        k != 0 ? "attn" : "gdn", p != 0 ? "moe" : "core", prof.ms[k][p],
-                        prof.hits[k][p], prof.ms[k][p] / prof.hits[k][p]);
+                        k != 0 ? "attn" : "gdn", k_phase[p], prof.ms[k][p], prof.hits[k][p],
+                        prof.ms[k][p] / prof.hits[k][p]);
+            prof.ms[k][p] = 0.0;
+            prof.hits[k][p] = 0;
         }
-        prof.ms[k][0] = prof.ms[k][1] = 0.0;
-        prof.hits[k][0] = prof.hits[k][1] = 0;
     }
 }
 

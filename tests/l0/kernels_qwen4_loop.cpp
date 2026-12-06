@@ -50,7 +50,7 @@ std::vector<__nv_bfloat16> bf16_dev(const std::vector<uint16_t>& bits) {
     return out;
 }
 
-mloop::LoopAdapter make_adapter(const LockGen& gen, bool folded_gates) {
+mloop::LoopAdapter make_adapter(LockGen& gen, bool folded_gates) {
     mloop::LoopAdapter adapter;
     adapter.passes = kPasses;
     adapter.core_start = 0;

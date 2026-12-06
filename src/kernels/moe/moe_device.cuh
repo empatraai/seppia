@@ -103,22 +103,6 @@ __device__ __forceinline__ uint2 ld_stream_u2(const void* ptr, uint64_t pol) {
 #endif
 }
 
-template <l2::Evict E>
-__device__ __forceinline__ uint32_t ld_u32_hinted(const void* ptr, uint64_t pol) {
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
-    uint32_t v;
-    if constexpr (l2::k_hinted<E>) {
-        asm volatile("ld.global.nc.L2::cache_hint.u32 %0, [%1], %2;" : "=r"(v) : "l"(ptr), "l"(pol));
-    } else {
-        asm volatile("ld.global.nc.u32 %0, [%1];" : "=r"(v) : "l"(ptr));
-    }
-    return v;
-#else
-    (void)pol;
-    return __ldg(static_cast<const uint32_t*>(ptr));
-#endif
-}
-
 __device__ __forceinline__ uint32_t prmt(uint32_t a, uint32_t b, uint32_t sel) {
     uint32_t r;
     asm("prmt.b32 %0, %1, %2, %3;" : "=r"(r) : "r"(a), "r"(b), "r"(sel));
@@ -2337,8 +2321,8 @@ __device__ __forceinline__ Sb256Lane<k_fmt> load_sb256_lane(const uint8_t* row_p
         uint32_t hdr0 = 0u;
         uint32_t hdr1 = 0u;
         if (g == 0) {
-            hdr0 = ld_u32_hinted<E>(blk, pol);
-            hdr1 = ld_u32_hinted<E>(blk + 4, pol);
+            hdr0 = l2::ld_u32_hinted<E>(blk, pol);
+            hdr1 = l2::ld_u32_hinted<E>(blk + 4, pol);
         }
         hdr0 = __shfl_sync(0xFFFFFFFFu, hdr0, sb_base_lane);
         hdr1 = __shfl_sync(0xFFFFFFFFu, hdr1, sb_base_lane);

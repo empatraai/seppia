@@ -84,40 +84,6 @@ __device__ __forceinline__ uint4 ld_stream_256b(const void* ptr, uint64_t pol) {
 #endif
 }
 
-__device__ __forceinline__ uint32_t ld_u32_pol(const void* ptr, uint64_t pol) {
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
-    uint32_t v;
-    if (pol != 0) {
-        asm volatile("ld.global.nc.L2::cache_hint.u32 %0, [%1], %2;"
-                     : "=r"(v)
-                     : "l"(ptr), "l"(pol));
-    } else {
-        asm volatile("ld.global.nc.u32 %0, [%1];" : "=r"(v) : "l"(ptr));
-    }
-    return v;
-#else
-    (void)pol;
-    return __ldg(static_cast<const uint32_t*>(ptr));
-#endif
-}
-
-__device__ __forceinline__ uint16_t ld_u16_pol(const void* ptr, uint64_t pol) {
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
-    unsigned short v;
-    if (pol != 0) {
-        asm volatile("ld.global.nc.L2::cache_hint.u16 %0, [%1], %2;"
-                     : "=h"(v)
-                     : "l"(ptr), "l"(pol));
-    } else {
-        asm volatile("ld.global.nc.u16 %0, [%1];" : "=h"(v) : "l"(ptr));
-    }
-    return static_cast<uint16_t>(v);
-#else
-    (void)pol;
-    return __ldg(static_cast<const uint16_t*>(ptr));
-#endif
-}
-
 template <Evict E>
 __device__ __forceinline__ uint16_t ld_u16_hinted(const void* ptr, uint64_t pol) {
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
@@ -131,6 +97,22 @@ __device__ __forceinline__ uint16_t ld_u16_hinted(const void* ptr, uint64_t pol)
 #else
     (void)pol;
     return __ldg(static_cast<const uint16_t*>(ptr));
+#endif
+}
+
+template <Evict E>
+__device__ __forceinline__ uint32_t ld_u32_hinted(const void* ptr, uint64_t pol) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+    uint32_t v;
+    if constexpr (k_hinted<E>) {
+        asm volatile("ld.global.nc.L2::cache_hint.u32 %0, [%1], %2;" : "=r"(v) : "l"(ptr), "l"(pol));
+    } else {
+        asm volatile("ld.global.nc.u32 %0, [%1];" : "=r"(v) : "l"(ptr));
+    }
+    return v;
+#else
+    (void)pol;
+    return __ldg(static_cast<const uint32_t*>(ptr));
 #endif
 }
 

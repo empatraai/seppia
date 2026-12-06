@@ -24,6 +24,67 @@
 #include <vector>
 
 namespace seppia::models::qwen4 {
+
+namespace {
+
+// Temporary phase timer for the looped prefill: attributes each layer visit to
+// (layer kind, attention core vs MoE). Enabled by SEPPIA_LOOP_PROF=1.
+struct LoopPhaseProf {
+    bool on = false;
+    double ms[2][2] = {};
+    int hits[2][2] = {};
+};
+
+LoopPhaseProf& loop_phase_prof() {
+    static LoopPhaseProf prof;
+    return prof;
+}
+
+struct PhaseTimer {
+    cudaEvent_t a{};
+    cudaEvent_t b{};
+    int kind{};
+    int phase{};
+    bool armed{};
+
+    PhaseTimer(int k, int p) : kind(k), phase(p) {
+        armed = loop_phase_prof().on;
+        if (!armed) return;
+        cudaEventCreate(&a);
+        cudaEventCreate(&b);
+        cudaEventRecord(a, nullptr);
+    }
+
+    ~PhaseTimer() {
+        if (!armed) return;
+        cudaEventRecord(b, nullptr);
+        cudaEventSynchronize(b);
+        float dt = 0.0f;
+        cudaEventElapsedTime(&dt, a, b);
+        loop_phase_prof().ms[kind][phase] += static_cast<double>(dt);
+        loop_phase_prof().hits[kind][phase] += 1;
+        cudaEventDestroy(a);
+        cudaEventDestroy(b);
+    }
+};
+
+void loop_phase_prof_report() {
+    LoopPhaseProf& prof = loop_phase_prof();
+    if (!prof.on) return;
+    for (int k = 0; k < 2; ++k) {
+        for (int p = 0; p < 2; ++p) {
+            if (prof.hits[k][p] == 0) continue;
+            std::printf("[loopprof] %s %s total=%.1f ms visits=%d avg=%.2f ms\n",
+                        k != 0 ? "attn" : "gdn", p != 0 ? "moe" : "core", prof.ms[k][p],
+                        prof.hits[k][p], prof.ms[k][p] / prof.hits[k][p]);
+        }
+        prof.ms[k][0] = prof.ms[k][1] = 0.0;
+        prof.hits[k][0] = prof.hits[k][1] = 0;
+    }
+}
+
+}  // namespace
+
 namespace {
 
 std::optional<weights::DenseFormat> ple_storage_to_dense(weights::Storage s) noexcept {
@@ -1440,66 +1501,6 @@ void Qwen4Runtime::run_moe_and_combine(nn::Ctx& c, const LayerWeights& lw,
                                     tokens, hidden, hc_count, model_.rms_norm_eps, c.stream);
     }
 }
-
-namespace {
-
-// Temporary phase timer for the looped prefill: attributes each layer visit to
-// (layer kind, attention core vs MoE). Enabled by SEPPIA_LOOP_PROF=1.
-struct LoopPhaseProf {
-    bool on = false;
-    double ms[2][2] = {};
-    int hits[2][2] = {};
-};
-
-LoopPhaseProf& loop_phase_prof() {
-    static LoopPhaseProf prof;
-    return prof;
-}
-
-struct PhaseTimer {
-    cudaEvent_t a{};
-    cudaEvent_t b{};
-    int kind{};
-    int phase{};
-    bool armed{};
-
-    PhaseTimer(int k, int p) : kind(k), phase(p) {
-        armed = loop_phase_prof().on;
-        if (!armed) return;
-        cudaEventCreate(&a);
-        cudaEventCreate(&b);
-        cudaEventRecord(a, nullptr);
-    }
-
-    ~PhaseTimer() {
-        if (!armed) return;
-        cudaEventRecord(b, nullptr);
-        cudaEventSynchronize(b);
-        float dt = 0.0f;
-        cudaEventElapsedTime(&dt, a, b);
-        loop_phase_prof().ms[kind][phase] += static_cast<double>(dt);
-        loop_phase_prof().hits[kind][phase] += 1;
-        cudaEventDestroy(a);
-        cudaEventDestroy(b);
-    }
-};
-
-void loop_phase_prof_report() {
-    LoopPhaseProf& prof = loop_phase_prof();
-    if (!prof.on) return;
-    for (int k = 0; k < 2; ++k) {
-        for (int p = 0; p < 2; ++p) {
-            if (prof.hits[k][p] == 0) continue;
-            std::printf("[loopprof] %s %s total=%.1f ms visits=%d avg=%.2f ms\n",
-                        k != 0 ? "attn" : "gdn", p != 0 ? "moe" : "core", prof.ms[k][p],
-                        prof.hits[k][p], prof.ms[k][p] / prof.hits[k][p]);
-        }
-        prof.ms[k][0] = prof.ms[k][1] = 0.0;
-        prof.hits[k][0] = prof.hits[k][1] = 0;
-    }
-}
-
-}  // namespace
 
 void Qwen4Runtime::run_layer(nn::Ctx& c, int layer_idx, nn::Tensor<__nv_bfloat16> hc_state,
                              nn::Tensor<__nv_bfloat16> hc_norm, bool& hc_norm_valid,

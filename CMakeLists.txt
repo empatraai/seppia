@@ -427,6 +427,7 @@ if(SEPPIA_ENABLE_CUDA)
     src/models/qwen4/qwen4.cpp
     src/models/qwen4/qwen4_forward.cpp
     src/models/qwen4/qwen4_kernels.cu
+    src/kernels/qwen4/loop.cu
     src/models/qwen4/qwen4_load.cpp
     src/models/qwen4/qwen4_spec.cpp
     src/models/qwen4/vision.cpp

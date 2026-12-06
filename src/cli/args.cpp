@@ -494,6 +494,9 @@ void add_engine_flags(ArgParser& ap, EngineFlags& f) {
     ap.advanced_option("--draft-shortlist", "PATH", "custom uint32 draft shortlist binary for DSpark",
                        &f.draft_shortlist);
     ap.advanced_option("--ple-path", "PATH", "external PLE n-gram table checkpoint", &f.ple_path);
+    ap.option("--loop", "DIR", "Looped-Qwen4 recurrent-depth adapter directory", &f.loop_path);
+    ap.option("--loop-passes", "N", "recurrent passes over the middle layers (default: adapter value)",
+              &f.loop_passes);
     ap.advanced_option("--layer-policy", "SPEC", "per-layer dense weight policy override", &f.layer_policy);
     ap.advanced_option("--quant-override-dir", "DIR", "directory with GPTQ INT4 safetensors overrides",
                        &f.quant_override_dir);
@@ -578,6 +581,8 @@ Options build_engine_options(const ArgParser& ap, const EngineFlags& f) {
         else opt.vision_path = f.vision;
     }
     if (ap.given("--ple-path")) opt.ple_path = f.ple_path;
+    if (ap.given("--loop")) opt.loop_path = f.loop_path;
+    if (ap.given("--loop-passes")) opt.loop_passes = f.loop_passes;
     if (ap.given("--layer-policy")) {
         auto saved_dir = opt.weight_overrides.quant_override_dir;
         opt.weight_overrides = weights::parse_overrides(f.layer_policy);

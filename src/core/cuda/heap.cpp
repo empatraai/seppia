@@ -150,8 +150,7 @@ void Heap::ensure_reserved() {
     std::size_t free_bytes = 0;
     std::size_t total_bytes = 0;
     CUDA_CHECK(cudaMemGetInfo(&free_bytes, &total_bytes));
-    constexpr std::size_t k_min_va_bytes = std::size_t{48} << 30;
-    reserve(std::max(total_bytes, k_min_va_bytes));
+    reserve(total_bytes + os::host_mem_info().total_bytes);
 }
 
 void Heap::grow(std::size_t target_bytes) {
@@ -186,22 +185,14 @@ void Heap::unmap_from(std::size_t keep_chunks, bool is_nothrow) {
     mapped_bytes_ = offset;
 }
 
-void Heap::trim() { trim(used_bytes_); }
-
-void Heap::trim(std::size_t keep_bytes) {
-    if (keep_bytes < used_bytes_) used_bytes_ = keep_bytes;
+void Heap::trim() {
     if (handles_.empty()) return;
     std::size_t keep_chunks = 0;
     std::size_t covered = 0;
-    while (keep_chunks < chunk_bytes_.size() && covered < keep_bytes) {
+    while (keep_chunks < chunk_bytes_.size() && covered < used_bytes_) {
         covered += chunk_bytes_[keep_chunks++];
     }
     unmap_from(keep_chunks, false);
-}
-
-void Heap::reset() {
-    used_bytes_ = 0;
-    unmap_from(0, false);
 }
 
 void Heap::release() noexcept {

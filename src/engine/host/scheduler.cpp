@@ -57,6 +57,11 @@ std::optional<GenerateStats> Job::stats() const {
     return stats_;
 }
 
+void Job::record_stats(const GenerateStats& stats) {
+    std::lock_guard lock(mu_);
+    stats_ = stats;
+}
+
 JobBatch Job::take(Clock::duration timeout) {
     std::unique_lock lock(mu_);
     cv_.wait_for(lock, timeout, [&] { return !tokens_.empty() || failure_.has_value() || end_; });
@@ -80,11 +85,6 @@ void Job::push(const std::vector<int32_t>& tokens) {
         tokens_.insert(tokens_.end(), tokens.begin(), tokens.end());
     }
     cv_.notify_all();
-}
-
-void Job::record_stats(const GenerateStats& stats) {
-    std::lock_guard lock(mu_);
-    stats_ = stats;
 }
 
 void Job::fail(std::string message) {

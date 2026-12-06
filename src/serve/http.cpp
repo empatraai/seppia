@@ -48,11 +48,6 @@ std::string route_path(const httplib::Request& req) {
     return path;
 }
 
-void send_json(httplib::Response& res, int status, const Json& body) {
-    res.status = status;
-    res.set_content(dump(body), "application/json");
-}
-
 }  // namespace
 
 struct Server::Impl {
@@ -180,7 +175,5 @@ void Server::stop() { impl_->stop(); }
 const std::string& Server::model_id() const noexcept { return impl_->chat.model_id(); }
 
 int Server::max_model_len() const noexcept { return impl_->chat.max_model_len(); }
-
-Scheduler& Server::scheduler() noexcept { return impl_->chat.scheduler(); }
 
 }  // namespace seppia::serve

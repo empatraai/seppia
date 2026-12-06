@@ -36,7 +36,6 @@ class ChatService {
 
     const std::string& model_id() const noexcept { return model_id_; }
     int max_model_len() const noexcept { return max_model_len_; }
-    Scheduler& scheduler() noexcept { return scheduler_; }
 
     Json model_card() const;
     Json health_json() const;
@@ -78,5 +77,7 @@ class ChatService {
     std::deque<std::string> store_order_;
     std::size_t store_bytes_ = 0;
 };
+
+void send_json(httplib::Response& res, int status, const Json& body);
 
 }  // namespace seppia::serve

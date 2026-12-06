@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <initializer_list>
 #include <optional>
@@ -1143,7 +1144,12 @@ nn::Tensor<__nv_bfloat16> Qwen4Runtime::run_qsa_layer(nn::Ctx& c, const LayerWei
         }
     } else {
         constexpr int k_min_sel_slice = 16;
-        constexpr std::size_t k_max_sel_scratch_bytes = std::size_t{32} << 20;
+        // The scratch holds one float score per (query row, pooled block), so the slice loop
+        // exists only because this cap used to be 32 MiB. Every slice re-ran the whole five
+        // kernel top-k pipeline and re-read the entire FP8 block pool, which at 128K context
+        // meant seven passes over a 4 MiB pool per attention visit and 35 extra launches.
+        // One slice for the whole chunk costs the same scores and touches the pool once.
+        constexpr std::size_t k_max_sel_scratch_bytes = std::size_t{192} << 20;
         nn::Tensor<int32_t> sel_blocks{};
         if ((use_sparse || c.is_measuring()) && top_blocks > 0) {
             sel_blocks = c.alloc<int32_t>(tokens, top_blocks);
@@ -1433,6 +1439,39 @@ void Qwen4Runtime::run_moe_and_combine(nn::Ctx& c, const LayerWeights& lw,
                                     shared_gate.data, inject_w, next_norm_w, hc_norm_out.data,
                                     tokens, hidden, hc_count, model_.rms_norm_eps, c.stream);
     }
+}
+
+
+// MoE expert cache accounting for repeated layer visits: the loop adapter runs every core
+// layer T times per chunk, and if those passes route to different experts the per-layer
+// table evicts and re-fills them over PCIe on each visit. SEPPIA_MOE_CACHE_STATS=1 prints
+// the per-layer hit/miss totals once prefill finishes.
+void print_moe_cache_stats(const Weights& w, int layers, cudaStream_t stream) {
+    static const bool want = env::flag("SEPPIA_MOE_CACHE_STATS").value_or(false);
+    if (!want) return;
+    unsigned long long hits = 0;
+    unsigned long long misses = 0;
+    int active = 0;
+    for (int il = 0; il < layers; ++il) {
+        const kernels::moe::cache::Table& t = w.layers[static_cast<std::size_t>(il)].moe.cache;
+        if (!t.active() || t.stats == nullptr) continue;
+        kernels::moe::cache::Stats st{};
+        CUDA_CHECK(cudaMemcpyAsync(&st, t.stats, sizeof(st), cudaMemcpyDeviceToHost, stream));
+        CUDA_CHECK(cudaStreamSynchronize(stream));
+        hits += st.hits;
+        misses += st.misses;
+        ++active;
+        std::printf("[moecache] layer=%d slots=%d experts=%d hits=%llu misses=%llu\n", il, t.slots,
+                    t.experts, st.hits, st.misses);
+    }
+    if (active > 0) {
+        const double rate = (hits + misses) > 0
+                                ? static_cast<double>(hits) / static_cast<double>(hits + misses)
+                                : 0.0;
+        std::printf("[moecache] total layers=%d hits=%llu misses=%llu rate=%.4f\n", active, hits,
+                    misses, rate);
+    }
+    std::fflush(stdout);
 }
 
 void Qwen4Runtime::run_layer(nn::Ctx& c, int layer_idx, nn::Tensor<__nv_bfloat16> hc_state,
@@ -1877,6 +1916,8 @@ PrefillResult Qwen4Runtime::prefill(const PrefillRequest& req, draft::Drafter* d
         done += n;
         state_->cur_pos = pos0 + n;
     }
+
+    print_moe_cache_stats(*weights_, model_.num_layers, stream_.get());
 
     if (has_images) {
         cuda::sync_setup(stream_.get());

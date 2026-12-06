@@ -42,3 +42,17 @@ looped models.
 
 `SEPPIA_LOOP_SPEC=1` enables the batched path for experiments. Drafts are then verifiable
 but the output is not guaranteed to match sequential greedy decoding.
+## Verification
+
+RTX 4090, `UD-IQ4_XS`, `kv=seal2`, 32K context, greedy, 600 generated tokens:
+
+| Run | Result |
+| --- | --- |
+| T=1 against the same binary without `--loop` | identical content and reasoning on two prompts |
+| T=2 | 156.6 tok/s |
+| T=3 | 122.9 tok/s (theory for 72 layer-equivalents: ~120) |
+| T=3, needle at 30,851 tokens | returns the passcode, prefill 10.1 s |
+| T=3, 1M context with vision | loads in 7.6 s, 25.06 GiB VRAM, answers correctly |
+
+`test_kernels_qwen4_loop` (l0) checks the CUDA entry/mixer hooks against the host math on
+random rows and the zero-gate identity.

@@ -1625,20 +1625,23 @@ void run_wgemm_q8(const void* codes, weights::ExpertFormat fmt, weights::GateUpL
     const WgemmQ8Args g{static_cast<const uint8_t*>(codes), a_i8,
                         reinterpret_cast<const float2*>(a_ds), work, out_bf16, s.hidden, s.inter, k};
 
-    dispatch_bool(fmt == weights::ExpertFormat::iq4_xs, [&](auto iq4_c) {
-        constexpr weights::ExpertFormat k_fmt =
-            decltype(iq4_c)::value ? weights::ExpertFormat::iq4_xs : weights::ExpertFormat::q4_k;
+    auto launch_for = [&]<weights::ExpertFormat Fmt>() {
         if constexpr (k_mode == WgemmMode::up) {
             dispatch_bool(split, [&](auto split_c) {
                 dispatch_bool(softcap, [&](auto soft_c) {
-                    launch_wgemm_q8_tile<k_fmt, WgemmMode::up, decltype(split_c)::value,
+                    launch_wgemm_q8_tile<Fmt, WgemmMode::up, decltype(split_c)::value,
                                          decltype(soft_c)::value>(tile_m, grid, stream, g);
                 });
             });
         } else {
-            launch_wgemm_q8_tile<k_fmt, WgemmMode::down, false, false>(tile_m, grid, stream, g);
+            launch_wgemm_q8_tile<Fmt, WgemmMode::down, false, false>(tile_m, grid, stream, g);
         }
-    });
+    };
+    if (fmt == weights::ExpertFormat::iq4_xs) {
+        launch_for.template operator()<weights::ExpertFormat::iq4_xs>();
+    } else {
+        launch_for.template operator()<weights::ExpertFormat::q4_k>();
+    }
 }
 
 }  // namespace

@@ -9,6 +9,7 @@
 #include "models/common/weight_helpers.h"
 #include "core/host/perf.h"
 #include "models/common/registry.h"
+#include "kernels/qwen4/loop.h"
 #include "models/qwen4/qwen4_kernels.h"
 
 #include <cuda_runtime.h>
@@ -71,6 +72,7 @@ Qwen4Runtime::Qwen4Runtime(const RuntimeConfig& cfg, edit::Plan edit_plan)
     tap_slot_.assign(static_cast<std::size_t>(model_.num_layers), -1);
 
     weights_ = load_weights(cfg_, model_, stream_.get());
+    load_loop_adapter();
     state_->has_ple = weights_->has_ple_table && model_.ple_layer_idx >= 0 &&
                       model_.ple_layer_idx < model_.num_layers &&
                       weights_->layers[static_cast<std::size_t>(model_.ple_layer_idx)].ple.valid();
@@ -475,6 +477,86 @@ void Qwen4Runtime::allocate_state(int ctx_tokens) {
     }
 }
 
+void Qwen4Runtime::load_loop_adapter() {
+    if (!cfg_.loop_path.has_value()) return;
+    std::optional<LoopAdapter> adapter = load_loop(*cfg_.loop_path);
+    SEPPIA_CHECK(adapter.has_value(),
+                 "qwen4: loop adapter must provide loop config json and safetensors weights");
+    if (cfg_.loop_passes > 0) adapter->passes = cfg_.loop_passes;
+    SEPPIA_CHECK(adapter->core_start >= 0 && adapter->core_end <= model_.num_layers,
+                 "qwen4: loop adapter core range is outside the model");
+    loop_visits_ = loop_visits(*adapter, model_.num_layers);
+    SEPPIA_CHECK(!loop_visits_.empty(), "qwen4: empty loop visit plan");
+    loop_ = std::move(adapter);
+}
+
+void Qwen4Runtime::loop_before(nn::Ctx& c, const LoopVisit& visit, int rows,
+                               nn::Tensor<__nv_bfloat16> hc_state) const {
+    (void)c;
+    const int stream_dim = loop_->stream_dim();
+    const std::size_t row_bytes = static_cast<std::size_t>(rows) * stream_dim * sizeof(__nv_bfloat16);
+    if (visit.capture_anchor) {
+        CUDA_CHECK(cudaMemcpyAsync(state_->loop_anchor, hc_state.data, row_bytes,
+                                   cudaMemcpyDeviceToDevice, stream_.get()));
+    }
+    if (visit.entry) {
+        kernels::qwen4::loop::Entry args{};
+        args.anchor = state_->loop_anchor;
+        args.prev = state_->loop_prev;
+        args.out = hc_state.data;
+        args.norm_a = static_cast<const float*>(loop_entry_norm_a_.data());
+        args.norm_s = static_cast<const float*>(loop_entry_norm_s_.data());
+        args.a = static_cast<const __nv_bfloat16*>(loop_entry_a_.data());
+        args.b = static_cast<const __nv_bfloat16*>(loop_entry_b_.data());
+        const int pass = std::min(visit.pass, loop_->passes - 1);
+        args.gs = static_cast<const float*>(loop_entry_gs_.data()) +
+                  static_cast<std::ptrdiff_t>(pass) * stream_dim;
+        args.gm = static_cast<const float*>(loop_entry_gm_.data()) +
+                  static_cast<std::ptrdiff_t>(pass) * stream_dim;
+        args.scratch = state_->loop_scratch;
+        args.rows = rows;
+        args.hc = loop_->hc_count;
+        args.hidden = loop_->hidden;
+        args.rank = loop_->rank;
+        args.delta_rms_match = loop_->delta_rms_match;
+        kernels::qwen4::loop::apply_entry(args, stream_.get());
+    }
+    if (visit.mixer >= 0) {
+        const DeviceMixer* mixer = nullptr;
+        for (const DeviceMixer& candidate : loop_mixers_) {
+            if (candidate.layer == visit.mixer) mixer = &candidate;
+        }
+        SEPPIA_CHECK(mixer != nullptr, "qwen4: loop mixer weights are missing");
+        kernels::qwen4::loop::Mixer args{};
+        args.src = state_->loop_prev;
+        args.out = hc_state.data;
+        args.norm = static_cast<const float*>(mixer->norm.data());
+        args.a = static_cast<const __nv_bfloat16*>(mixer->a.data());
+        args.b = static_cast<const __nv_bfloat16*>(mixer->b.data());
+        const int pass = std::min(visit.pass, loop_->passes - 1);
+        args.gamma = static_cast<const float*>(mixer->gamma.data()) +
+                     static_cast<std::ptrdiff_t>(pass) * stream_dim;
+        args.dkappa = static_cast<const float*>(mixer->dkappa.data()) +
+                      static_cast<std::ptrdiff_t>(pass) * stream_dim;
+        args.scratch = state_->loop_scratch;
+        args.rows = rows;
+        args.hc = loop_->hc_count;
+        args.hidden = loop_->hidden;
+        args.rank = loop_->rank;
+        args.delta_rms_match = loop_->delta_rms_match;
+        kernels::qwen4::loop::apply_mixer(args, stream_.get());
+    }
+}
+
+void Qwen4Runtime::loop_after(const LoopVisit& visit, int rows,
+                              nn::Tensor<__nv_bfloat16> hc_state) const {
+    if (!visit.capture_exit) return;
+    const std::size_t row_bytes = static_cast<std::size_t>(rows) * loop_->stream_dim() *
+                                  sizeof(__nv_bfloat16);
+    CUDA_CHECK(cudaMemcpyAsync(state_->loop_prev, hc_state.data, row_bytes,
+                               cudaMemcpyDeviceToDevice, stream_.get()));
+}
+
 void Qwen4Runtime::allocate_scratch() {
     nn::Ctx m0 = nn::Ctx::measure();
     emit_decode_full(m0, k_max_decode_m, false);
@@ -514,6 +596,49 @@ void Qwen4Runtime::allocate_scratch() {
         make_lm_head().forward(mp, final_h, {nullptr, 1, model_.vocab_size});
     }
     state_->prefill_scratch.resize(std::max(mp.total_bytes(), std::size_t{4096}));
+
+    if (!loop_.has_value()) return;
+    const int stream_dim = loop_->stream_dim();
+    loop_rows_ = std::max(k_max_decode_m, prefill_chunk_cap());
+    const std::size_t rows = static_cast<std::size_t>(loop_rows_);
+    const std::size_t stream = static_cast<std::size_t>(stream_dim);
+    cuda::ArenaPack loop_pack;
+    const std::size_t anchor_off = loop_pack.add("loop_anchor", rows * stream * sizeof(__nv_bfloat16), k_align);
+    const std::size_t prev_off = loop_pack.add("loop_prev", rows * stream * sizeof(__nv_bfloat16), k_align);
+    const std::size_t scratch_off = loop_pack.add("loop_scratch", rows * stream * sizeof(float), k_align);
+    state_->loop_arena.resize(loop_pack.finish());
+    state_->loop_anchor = static_cast<__nv_bfloat16*>(state_->loop_arena.at(anchor_off));
+    state_->loop_prev = static_cast<__nv_bfloat16*>(state_->loop_arena.at(prev_off));
+    state_->loop_scratch = static_cast<float*>(state_->loop_arena.at(scratch_off));
+
+    const auto upload = [this](const std::vector<float>& host) {
+        cuda::DeviceBuffer buffer(host.size() * sizeof(float));
+        if (!host.empty()) buffer.copy_from_host_async(host.data(), buffer.bytes(), stream_.get());
+        return buffer;
+    };
+    const auto upload_bf16 = [this](const std::vector<uint16_t>& host) {
+        cuda::DeviceBuffer buffer(host.size() * sizeof(uint16_t));
+        if (!host.empty()) buffer.copy_from_host_async(host.data(), buffer.bytes(), stream_.get());
+        return buffer;
+    };
+    loop_entry_a_ = upload_bf16(loop_->entry_a);
+    loop_entry_b_ = upload_bf16(loop_->entry_b);
+    loop_entry_norm_a_ = upload(loop_->entry_norm_a);
+    loop_entry_norm_s_ = upload(loop_->entry_norm_s);
+    loop_entry_gs_ = upload(loop_->entry_gs);
+    loop_entry_gm_ = upload(loop_->entry_gm);
+    loop_mixers_.clear();
+    for (const LoopMixer& mixer : loop_->mixers) {
+        DeviceMixer entry;
+        entry.layer = mixer.layer;
+        entry.norm = upload(mixer.norm);
+        entry.a = upload_bf16(mixer.mix_a);
+        entry.b = upload_bf16(mixer.mix_b);
+        entry.gamma = upload(mixer.gamma);
+        entry.dkappa = upload(mixer.dkappa);
+        loop_mixers_.push_back(std::move(entry));
+    }
+    cuda::sync_download(stream_.get());
 }
 
 void Qwen4Runtime::finalize_ctx_and_graphs(int fitted_ctx_tokens) {

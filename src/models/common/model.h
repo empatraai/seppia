@@ -57,6 +57,8 @@ struct RuntimeConfig {
     std::filesystem::path model_path;
     std::optional<std::filesystem::path> vision_path;
     std::optional<std::filesystem::path> ple_path;
+    std::optional<std::filesystem::path> loop_path;
+    int loop_passes = 0;
     bool vision_disabled = false;
     ModelConfig model = ModelConfig::inkling2_mini();
     gpu::Facts facts{};

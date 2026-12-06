@@ -15,6 +15,7 @@
 #include "models/qwen4/arch.h"
 #include "models/qwen4/ple.h"
 #include "models/qwen4/qwen4_kernels.h"
+#include "models/qwen4/loop.h"
 #include "models/qwen4/vision.h"
 #include "nn/ctx.h"
 #include "nn/embedding.h"
@@ -216,6 +217,11 @@ struct State {
     uint32_t* router_counters = nullptr;
     std::size_t router_counter_bytes = 0;
 
+    cuda::Arena loop_arena;
+    __nv_bfloat16* loop_anchor = nullptr;
+    __nv_bfloat16* loop_prev = nullptr;
+    float* loop_scratch = nullptr;
+
     cuda::Arena decode_scratch;
     cuda::Arena prefill_scratch;
 
@@ -378,6 +384,10 @@ class Qwen4Runtime final : public ModelRuntime {
 
     void allocate_state(int ctx_tokens);
     void allocate_scratch();
+    void load_loop_adapter();
+    void loop_before(nn::Ctx& c, const LoopVisit& visit, int rows,
+                     nn::Tensor<__nv_bfloat16> hc_state) const;
+    void loop_after(const LoopVisit& visit, int rows, nn::Tensor<__nv_bfloat16> hc_state) const;
     void stage_ple_async(std::span<const int32_t> tokens, std::span<const int32_t> prev_tokens);
     void pretouch_ple_async(std::span<const int32_t> tokens,
                             std::span<const int32_t> prev_tokens);
@@ -429,6 +439,24 @@ class Qwen4Runtime final : public ModelRuntime {
     bool wants_raw_hc_ = false;
     model::GraphCache<GraphKey, std::monostate, 32> graphs_;
     std::vector<int> verify_widths_;
+    std::optional<LoopAdapter> loop_;
+    std::vector<LoopVisit> loop_visits_;
+    int loop_rows_ = 0;
+    cuda::DeviceBuffer loop_entry_a_;
+    cuda::DeviceBuffer loop_entry_b_;
+    cuda::DeviceBuffer loop_entry_norm_a_;
+    cuda::DeviceBuffer loop_entry_norm_s_;
+    cuda::DeviceBuffer loop_entry_gs_;
+    cuda::DeviceBuffer loop_entry_gm_;
+    struct DeviceMixer {
+        int layer = 0;
+        cuda::DeviceBuffer norm;
+        cuda::DeviceBuffer a;
+        cuda::DeviceBuffer b;
+        cuda::DeviceBuffer gamma;
+        cuda::DeviceBuffer dkappa;
+    };
+    std::vector<DeviceMixer> loop_mixers_;
     bool graphs_enabled_ = true;
 };
 

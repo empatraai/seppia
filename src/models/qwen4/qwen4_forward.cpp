@@ -1096,7 +1096,8 @@ nn::Tensor<__nv_bfloat16> Qwen4Runtime::run_qsa_layer(nn::Ctx& c, const LayerWei
                 sel.scratch_bytes = sel_ws.bytes;
                 sel.selected_blocks = sel_blocks.data;
                 sel.selected_counts = sel_counts.data;
-                sel.sort_blocks = true;
+                static const bool qsa_sort = env::flag("SEPPIA_QSA_SORT").value_or(true);
+                sel.sort_blocks = qsa_sort;
                 kernels::attn::qsa_index_select(sel, c.stream);
             }
 
@@ -1107,7 +1108,9 @@ nn::Tensor<__nv_bfloat16> Qwen4Runtime::run_qsa_layer(nn::Ctx& c, const LayerWei
             dec.gate_row_stride = gate_rs;
             dec.m = tokens;
             dec.format = state_->kv_fmt;
-            dec.use_l2 = cfg_.profile.precision.paths.l2_hints == gpu::L2HintMode::evict_first &&
+            static const bool seal_l2 = env::flag("SEPPIA_SEAL_L2").value_or(true);
+            dec.use_l2 = seal_l2 &&
+                         cfg_.profile.precision.paths.l2_hints == gpu::L2HintMode::evict_first &&
                          cfg_.facts.has_l2_evict_first;
             dec.k_cache = state_->kv_k[full_idx];
             dec.v_cache = state_->kv_v[full_idx];

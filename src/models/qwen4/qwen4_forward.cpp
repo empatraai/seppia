@@ -841,7 +841,7 @@ nn::Tensor<__nv_bfloat16> Qwen4Runtime::run_qsa_layer(nn::Ctx& c, const LayerWei
                                                       bool x_q8_ready, int pos0,
                                                       const int64_t* pos_dev,
                                                       const int32_t* mrope_thw, bool is_prefill,
-                                                      bool sparse_qsa) const {
+                                                      bool sparse_qsa, bool write_cache) const {
     const int tokens = x.rows;
     const int hidden = model_.hidden;
     const int q_heads = model_.q_heads;
@@ -1035,37 +1035,39 @@ nn::Tensor<__nv_bfloat16> Qwen4Runtime::run_qsa_layer(nn::Ctx& c, const LayerWei
             }
         }
 
-        kernels::attn::GqaPackKv pk{};
-        pk.format = state_->kv_fmt;
-        pk.k = k.data;
-        pk.v = v.data;
-        pk.tokens = tokens;
-        pk.pos0 = pos_dev ? 0 : pos0;
-        pk.pos_dev = pos_dev;
-        pk.k_cache = state_->kv_k[full_idx];
-        pk.v_cache = state_->kv_v[full_idx];
-        pk.aux_cache = state_->kv_aux[full_idx];
-        pk.k_sink = state_->kv_k_sink[full_idx];
-        pk.v_sink = state_->kv_v_sink[full_idx];
-        pk.k_win = state_->kv_k_win[full_idx];
-        pk.v_win = state_->kv_v_win[full_idx];
-        pk.shape = shape;
-        kernels::attn::gqa_pack_kv(pk, c.stream);
+        if (write_cache) {
+            kernels::attn::GqaPackKv pk{};
+            pk.format = state_->kv_fmt;
+            pk.k = k.data;
+            pk.v = v.data;
+            pk.tokens = tokens;
+            pk.pos0 = pos_dev ? 0 : pos0;
+            pk.pos_dev = pos_dev;
+            pk.k_cache = state_->kv_k[full_idx];
+            pk.v_cache = state_->kv_v[full_idx];
+            pk.aux_cache = state_->kv_aux[full_idx];
+            pk.k_sink = state_->kv_k_sink[full_idx];
+            pk.v_sink = state_->kv_v_sink[full_idx];
+            pk.k_win = state_->kv_k_win[full_idx];
+            pk.v_win = state_->kv_v_win[full_idx];
+            pk.shape = shape;
+            kernels::attn::gqa_pack_kv(pk, c.stream);
 
-        kernels::attn::QsaIndexAppend app{};
-        app.k_raw = k_idx.data;
-        app.k_norm_weight = lw.qsa.idx_k_norm;
-        app.norm_eps = model_.rms_norm_eps;
-        app.rotary_dim = rotary_dim;
-        app.rope_theta = model_.rope_theta;
-        app.head_dim = idx_hd;
-        app.compress_ratio = idx_ratio;
-        app.tokens = tokens;
-        app.pos0 = pos_dev ? 0 : pos0;
-        app.pos_dev = pos_dev;
-        app.k_raw_tail = state_->qsa_k_tail[full_idx];
-        app.k_pool_fp8 = state_->qsa_k_pool[full_idx];
-        kernels::attn::qsa_index_append(app, c.stream);
+            kernels::attn::QsaIndexAppend app{};
+            app.k_raw = k_idx.data;
+            app.k_norm_weight = lw.qsa.idx_k_norm;
+            app.norm_eps = model_.rms_norm_eps;
+            app.rotary_dim = rotary_dim;
+            app.rope_theta = model_.rope_theta;
+            app.head_dim = idx_hd;
+            app.compress_ratio = idx_ratio;
+            app.tokens = tokens;
+            app.pos0 = pos_dev ? 0 : pos0;
+            app.pos_dev = pos_dev;
+            app.k_raw_tail = state_->qsa_k_tail[full_idx];
+            app.k_pool_fp8 = state_->qsa_k_pool[full_idx];
+            kernels::attn::qsa_index_append(app, c.stream);
+        }
     }
 
     auto attn_out = c.alloc<__nv_bfloat16>(tokens, q_heads * head_dim);
@@ -1438,7 +1440,7 @@ void Qwen4Runtime::run_layer(nn::Ctx& c, int layer_idx, nn::Tensor<__nv_bfloat16
                              bool& hc_q8_valid, const float* next_norm_w, bool want_next_hc_q8,
                              int pos0, const int64_t* pos_dev, const int32_t* mrope_thw,
                              bool is_prefill, bool sparse_qsa, bool record_snapshots,
-                             uint16_t* taps_out) const {
+                             bool write_cache, uint16_t* taps_out) const {
     const LayerWeights& lw = weights_->layers[static_cast<std::size_t>(layer_idx)];
     const int tokens = hc_state.rows;
     const int hidden = model_.hidden;
@@ -1479,7 +1481,7 @@ void Qwen4Runtime::run_layer(nn::Ctx& c, int layer_idx, nn::Tensor<__nv_bfloat16
         auto attn_out =
             lw.full_attn
                 ? run_qsa_layer(c, lw, full_attn_index(layer_idx, full_iv), x, x_q8_ready, pos0,
-                                pos_dev, mrope_thw, is_prefill, sparse_qsa)
+                                pos_dev, mrope_thw, is_prefill, sparse_qsa, write_cache)
                 : run_gdn_layer(c, lw, gdn_index(layer_idx, full_iv), x, x_q8_ready, is_prefill,
                                 record_snapshots);
         hc_q8_valid = false;
@@ -1567,11 +1569,12 @@ void Qwen4Runtime::emit_decode_full(nn::Ctx& c, int m, bool record_snapshots,
         const LoopVisit* visit = loop_.has_value() ? &loop_visits_[visit_idx] : nullptr;
         const int il = visit != nullptr ? visit->layer : static_cast<int>(visit_idx);
         if (visit != nullptr) loop_before(c, *visit, m, hc_state);
-        const bool snap_visit = record_snapshots && (visit == nullptr || visit->first_visit);
+        const bool first_visit = (visit == nullptr || visit->first_visit);
+        const bool snap_visit = record_snapshots && first_visit;
         run_layer(c, il, hc_state, hc_norm, hc_norm_valid, hc_q8_valid,
                   next_layer_norm_w(il, model_.num_layers, true),
                   next_layer_wants_hc_q8(il, model_.num_layers, true, m), 0, state_->dev_pos,
-                  nullptr, false, sparse_qsa, snap_visit, state_->dev_taps);
+                  nullptr, false, sparse_qsa, snap_visit, first_visit, state_->dev_taps);
         if (visit != nullptr) loop_after(*visit, m, hc_state);
         if (visit != nullptr && visit->capture_exit && visit->pass + 1 < loop_->passes) {
             hc_norm_valid = false;
@@ -1829,9 +1832,10 @@ PrefillResult Qwen4Runtime::prefill(const PrefillRequest& req, draft::Drafter* d
                 if (ple_layer > 0) stage_chunk_ple();
                 state_->ple_ready_event.wait(stream_.get());
             }
+            const bool first_visit = (visit == nullptr || visit->first_visit);
             run_layer(c, il, hc_state, hc_norm, hc_norm_valid, hc_q8_valid,
                       next_layer_norm_w(il, model_.num_layers, false), false, pos0, nullptr,
-                      has_images ? mrope_dev.data : nullptr, true, false, false,
+                      has_images ? mrope_dev.data : nullptr, true, false, false, first_visit,
                       record_taps ? taps.data : nullptr);
             if (state_->has_ple && il == ple_layer) {
                 state_->ple_consumed_event.record(stream_.get());

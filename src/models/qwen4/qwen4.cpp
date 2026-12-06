@@ -646,7 +646,7 @@ void Qwen4Runtime::allocate_scratch() {
     for (int il = 0; il < model_.num_layers; ++il) {
         run_layer(mp, il, hc_state, hc_norm, hc_norm_valid, hc_q8_valid,
                   next_layer_norm_w(il, model_.num_layers, false), false, 0, nullptr, nullptr, true,
-                  false, false, nullptr);
+                  false, false, true, nullptr);
     }
     if (tap_slot_[static_cast<std::size_t>(model_.num_layers - 1)] >= 0) {
         bool dummy_q8 = false;

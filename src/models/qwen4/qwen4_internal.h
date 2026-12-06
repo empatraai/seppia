@@ -408,7 +408,7 @@ class Qwen4Runtime final : public ModelRuntime {
                                             nn::Tensor<const __nv_bfloat16> x, bool x_q8_ready,
                                             int pos0, const int64_t* pos_dev,
                                             const int32_t* mrope_thw, bool is_prefill,
-                                            bool sparse_qsa) const;
+                                            bool sparse_qsa, bool write_cache) const;
     void run_moe_and_combine(nn::Ctx& c, const LayerWeights& lw, nn::Tensor<const __nv_bfloat16> x,
                              bool x_q8_ready, nn::Tensor<__nv_bfloat16> hc_state,
                              const float* inject_w, const float* next_norm_w,
@@ -418,7 +418,8 @@ class Qwen4Runtime final : public ModelRuntime {
                    nn::Tensor<__nv_bfloat16> hc_norm, bool& hc_norm_valid, bool& hc_q8_valid,
                    const float* next_norm_w, bool want_next_hc_q8, int pos0,
                    const int64_t* pos_dev, const int32_t* mrope_thw, bool is_prefill,
-                   bool sparse_qsa, bool record_snapshots, uint16_t* taps_out) const;
+                   bool sparse_qsa, bool record_snapshots, bool write_cache,
+                   uint16_t* taps_out) const;
 
     void emit_decode_full(nn::Ctx& c, int m, bool record_snapshots,
                           bool sparse_qsa = true) const;

@@ -44,6 +44,10 @@
 
 namespace seppia::models::qwen4 {
 
+// Activation scratch and the PLE staging ring are sized from this ceiling, so the
+// --prefill-chunk flag is honoured up to it instead of being clamped at 2048.
+inline constexpr int k_prefill_chunk_max = 8192;
+
 struct HcWeights {
     const float* norm = nullptr;
     weights::Dense down{};

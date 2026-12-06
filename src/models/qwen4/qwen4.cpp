@@ -469,7 +469,8 @@ void Qwen4Runtime::allocate_state(int ctx_tokens) {
         state_->ple_dev_in_use = false;
         state_->ple_row_bytes = weights_->ple_table.row_bytes();
         const int n_heads = weights_->ple_table.params().n_heads;
-        const int chunk_cap = std::max(k_max_decode_m, std::min(cfg_.profile.prefill_chunk_tokens, 2048));
+        const int chunk_cap =
+            std::max(k_max_decode_m, std::min(cfg_.profile.prefill_chunk_tokens, k_prefill_chunk_max));
         const std::size_t per_tok_bytes = static_cast<std::size_t>(n_heads) * state_->ple_row_bytes;
         const std::size_t want_bytes =
             std::min(k_max_ple_ring_bytes, static_cast<std::size_t>(chunk_cap) * per_tok_bytes);

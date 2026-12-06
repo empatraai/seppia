@@ -611,14 +611,14 @@ void Qwen4Runtime::allocate_scratch() {
     loop_rows_ = std::max(k_max_decode_m, prefill_chunk_cap());
     const std::size_t rows = static_cast<std::size_t>(loop_rows_);
     const std::size_t stream = static_cast<std::size_t>(stream_dim);
-    cuda::ArenaPack loop_pack;
+    ArenaPack loop_pack;
     const std::size_t anchor_off = loop_pack.add("loop_anchor", rows * stream * sizeof(__nv_bfloat16), k_align);
     const std::size_t prev_off = loop_pack.add("loop_prev", rows * stream * sizeof(__nv_bfloat16), k_align);
     const std::size_t scratch_off = loop_pack.add("loop_scratch", rows * stream * sizeof(float), k_align);
     state_->loop_arena.resize(loop_pack.finish());
-    state_->loop_anchor = static_cast<__nv_bfloat16*>(state_->loop_arena.at(anchor_off));
-    state_->loop_prev = static_cast<__nv_bfloat16*>(state_->loop_arena.at(prev_off));
-    state_->loop_scratch = static_cast<float*>(state_->loop_arena.at(scratch_off));
+    state_->loop_anchor = reinterpret_cast<__nv_bfloat16*>(state_->loop_arena.at(anchor_off));
+    state_->loop_prev = reinterpret_cast<__nv_bfloat16*>(state_->loop_arena.at(prev_off));
+    state_->loop_scratch = reinterpret_cast<float*>(state_->loop_arena.at(scratch_off));
 
     const auto upload = [this](const std::vector<float>& host) {
         cuda::DeviceBuffer buffer(host.size() * sizeof(float));

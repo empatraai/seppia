@@ -179,10 +179,12 @@ seppia_static_library(seppia_model_inkling2_host
 target_link_libraries(seppia_model_inkling2_host PUBLIC seppia_models_common_host seppia_core_host)
 
 seppia_static_library(seppia_model_qwen4_host
+  src/models/qwen4/loop.cpp
   src/models/qwen4/moe_host.cpp
   src/models/qwen4/ple.cpp
 )
-target_link_libraries(seppia_model_qwen4_host PUBLIC seppia_models_common_host seppia_core_host)
+target_link_libraries(seppia_model_qwen4_host PUBLIC seppia_models_common_host seppia_core_host
+  nlohmann_json::nlohmann_json)
 
 seppia_library(seppia_text src/text)
 seppia_link(seppia_text PUBLIC seppia_core_host nlohmann_json::nlohmann_json)
@@ -465,6 +467,7 @@ if(SEPPIA_BUILD_TESTS)
   seppia_add_test(cpu qcache tests/cpu/models_qcache.cpp seppia_model_inkling2_host seppia_models_common_host)
   seppia_add_test(cpu models_registry tests/cpu/models_registry.cpp seppia_models_common_host)
   seppia_add_test(cpu models_qwen4 tests/cpu/models_qwen4.cpp seppia_model_qwen4_host seppia_models_common_host seppia_gpu_host)
+  seppia_add_test(cpu models_loop tests/cpu/models_loop.cpp seppia_model_qwen4_host)
   if(SEPPIA_ENABLE_CUDA)
     seppia_add_test(cpu models_dflash2 tests/cpu/models_dflash2.cpp seppia_models_common)
   else()

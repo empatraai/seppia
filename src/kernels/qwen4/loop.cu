@@ -143,8 +143,8 @@ __global__ void combine_kernel(const __nv_bfloat16* anchor, const __nv_bfloat16*
     float value;
     if (entry) {
         const float af = to_f32(anchor[off + idx]);
-        const float s_hat =
-            normed(prev + off, norm_s_w, 1.0f / rr[hc + s], idx) * (rr[s] / rr[3 * hc + s]);
+        const float s_hat = normed(prev + off, norm_s_w, 1.0f / rr[hc + s], idx) *
+                            (rr[s] * rr[hc + s] / rr[3 * hc + s]);
         value = af + g1[idx] * (s_hat - af) + tanhf(g2[idx]) * d * ratio;
     } else {
         const float x = to_f32(out[off + idx]);

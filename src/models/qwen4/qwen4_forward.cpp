@@ -31,8 +31,8 @@ namespace {
 // (layer kind, attention core vs MoE). Enabled by SEPPIA_LOOP_PROF=1.
 struct LoopPhaseProf {
     bool on = false;
-    double ms[2][2] = {};
-    int hits[2][2] = {};
+    double ms[2][4] = {};
+    int hits[2][4] = {};
 };
 
 LoopPhaseProf& loop_phase_prof() {

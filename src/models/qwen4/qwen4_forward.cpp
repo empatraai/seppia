@@ -1189,7 +1189,10 @@ nn::Tensor<__nv_bfloat16> Qwen4Runtime::run_qsa_layer(nn::Ctx& c, const LayerWei
                     sel.selected_blocks =
                         sel_blocks.data + static_cast<std::size_t>(off) * top_blocks;
                     sel.selected_counts = nullptr;
-                    kernels::attn::qsa_index_select(sel, c.stream);
+                    {
+                        PhaseTimer pt_sel(1, 2);
+                        kernels::attn::qsa_index_select(sel, c.stream);
+                    }
                 }
             }
         }
@@ -1216,7 +1219,10 @@ nn::Tensor<__nv_bfloat16> Qwen4Runtime::run_qsa_layer(nn::Ctx& c, const LayerWei
             pre.budget_tokens = idx_budget;
             pre.out = attn_out.data;
             pre.shape = shape;
-            kernels::attn::gqa_prefill(pre, c.stream);
+            {
+                PhaseTimer pt_pf(1, 3);
+                kernels::attn::gqa_prefill(pre, c.stream);
+            }
         }
     }
 

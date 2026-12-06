@@ -653,8 +653,7 @@ void Qwen4Runtime::allocate_scratch() {
         make_lm_head().forward(mp, final_h, {nullptr, 1, model_.vocab_size});
     }
     state_->prefill_scratch.resize(std::max(mp.total_bytes(), std::size_t{4096}));
-
-
+}
 
 void Qwen4Runtime::finalize_ctx_and_graphs(int fitted_ctx_tokens) {
     graphs_.clear();

@@ -200,7 +200,7 @@ void apply_entry_host(const LoopAdapter& adapter, int pass, std::span<const floa
         const auto pass_base = static_cast<std::size_t>(pass_idx) * stream_dim + base;
         for (int d = 0; d < hidden; ++d) {
             const auto idx = base + static_cast<std::size_t>(d);
-            const float gs = std::tanh(adapter.entry_gs[pass_base + static_cast<std::size_t>(d)]);
+            const float gs = adapter.entry_gs[pass_base + static_cast<std::size_t>(d)];
             const float gm = std::tanh(adapter.entry_gm[pass_base + static_cast<std::size_t>(d)]);
             const float af = anchor[idx];
             const float s_hat = ns[idx] * (ref / ns_rms);
@@ -233,9 +233,8 @@ void apply_mixer_host(const LoopAdapter& adapter, int layer, int pass,
         for (int d = 0; d < hidden; ++d) {
             const auto idx = base + static_cast<std::size_t>(d);
             const float gamma = std::tanh(mixer->gamma[pass_base + static_cast<std::size_t>(d)]);
-            const float dkappa =
-                std::tanh(mixer->dkappa[pass_base + static_cast<std::size_t>(d)]);
-            h[idx] = (1.0f + dkappa) * h[idx] + gamma * acc[idx] * ratio;
+            const float dkappa = mixer->dkappa[pass_base + static_cast<std::size_t>(d)];
+            h[idx] = dkappa * h[idx] + gamma * acc[idx] * ratio;
         }
     }
 }

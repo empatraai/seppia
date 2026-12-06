@@ -67,7 +67,8 @@ __global__ void mid_kernel(const __nv_bfloat16* prev, const __nv_bfloat16* ancho
     for (int d = threadIdx.x; d < in_dim; d += blockDim.x) {
         float cat;
         if (!entry) {
-            cat = normed(prev + static_cast<std::size_t>(row) * stream, norm_m, 1.0f / rr[d / hidden], d);
+            cat = normed(prev + static_cast<std::size_t>(row) * stream, norm_m,
+                         1.0f / rr[hc + d / hidden], d);
         } else {
             const int local = d < stream ? d : d - stream;
             const int s = local / hidden;
@@ -102,7 +103,7 @@ __global__ void up_kernel(const float* mid, const __nv_bfloat16* b, float* delta
 }
 
 __global__ void combine_kernel(const __nv_bfloat16* anchor, const __nv_bfloat16* prev,
-                               const __nv_bfloat16* norm_s_w, const float* rms, const float* delta,
+                               const float* norm_s_w, const float* rms, const float* delta,
                                const float* g1, const float* g2, __nv_bfloat16* out, int hc,
                                int hidden, bool entry, bool match) {
     const int row = blockIdx.x;
@@ -119,10 +120,10 @@ __global__ void combine_kernel(const __nv_bfloat16* anchor, const __nv_bfloat16*
         const float af = to_f32(anchor[off + idx]);
         const float s_hat =
             normed(prev + off, norm_s_w, 1.0f / rr[hc + s], idx) * (rr[s] / rr[hc + s]);
-        value = af + tanhf(g1[idx]) * (s_hat - af) + tanhf(g2[idx]) * d * ratio;
+        value = af + g1[idx] * (s_hat - af) + tanhf(g2[idx]) * d * ratio;
     } else {
         const float x = to_f32(out[off + idx]);
-        value = (1.0f + tanhf(g1[idx])) * x + tanhf(g2[idx]) * d * ratio;
+        value = g1[idx] * x + tanhf(g2[idx]) * d * ratio;
     }
     out[off + idx] = __float2bfloat16(value);
 }
@@ -161,6 +162,8 @@ void apply_mixer(const Mixer& args, cudaStream_t stream) {
     const int stream_dim = hc * args.hidden;
     rms_kernel<__nv_bfloat16><<<dim3(args.rows, hc), k_threads, 0, stream>>>(
         args.out, args.rms, hc, args.hidden, 0);
+    rms_kernel<__nv_bfloat16><<<dim3(args.rows, hc), k_threads, 0, stream>>>(
+        args.src, args.rms, hc, args.hidden, hc);
     mid_kernel<<<dim3(args.rows, args.rank), k_threads, 0, stream>>>(
         args.src, args.src, args.norm, args.norm, args.norm, args.rms, args.a, args.mid, hc,
         args.hidden, args.rank, false);

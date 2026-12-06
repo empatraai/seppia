@@ -8,6 +8,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -21,7 +22,8 @@ struct TensorSpec {
     std::vector<int64_t> shape;
 };
 
-void write_safetensors(const fs::path& path, const std::vector<TensorSpec>& specs) {
+void write_safetensors(const fs::path& path, const std::vector<TensorSpec>& specs,
+                       const std::map<std::string, float>& fill = {}) {
     nlohmann::json header;
     std::size_t offset = 0;
     std::vector<std::byte> payload;
@@ -35,6 +37,11 @@ void write_safetensors(const fs::path& path, const std::vector<TensorSpec>& spec
                              {"data_offsets", {offset, offset + bytes}}};
         payload.resize(offset + bytes);
         std::memset(payload.data() + offset, 0, bytes);
+        const auto it = fill.find(spec.name);
+        if (spec.dtype == "F32" && it != fill.end()) {
+            float* dst = reinterpret_cast<float*>(payload.data() + offset);
+            for (std::size_t i = 0; i < elements; ++i) dst[i] = it->second;
+        }
         offset += bytes;
     }
     const std::string json = header.dump();
@@ -46,7 +53,8 @@ void write_safetensors(const fs::path& path, const std::vector<TensorSpec>& spec
               static_cast<std::streamsize>(payload.size()));
 }
 
-fs::path make_adapter() {
+fs::path make_adapter(std::map<std::string, float> fill = {}) {
+    fill.try_emplace("pass.1.mixer.3.one_plus_dkappa", 1.0f);
     const fs::path dir = fs::temp_directory_path() / "seppia_loop_adapter_test";
     fs::remove_all(dir);
     fs::create_directories(dir);
@@ -66,7 +74,8 @@ fs::path make_adapter() {
                           {"mixer.3.mix_b_t", "BF16", {2, 8}},
                           {"pass.1.mixer.3.gamma", "F32", {2, 4}},
                           {"pass.1.mixer.3.one_plus_dkappa", "F32", {2, 4}},
-                      });
+                      },
+                      fill);
     return dir;
 }
 
@@ -143,6 +152,56 @@ void test_zero_gates_are_identity() {
     fs::remove_all(dir);
 }
 
+void test_folded_gate_semantics() {
+    const fs::path dir = make_adapter({{"pass.1.workspace_entry.gs_tanh", 0.5f},
+                                       {"pass.1.mixer.3.gamma", 0.5f},
+                                       {"pass.1.mixer.3.one_plus_dkappa", 1.25f}});
+    auto adapter = seppia::models::qwen4::load_loop(dir);
+    SEPPIA_TEST_CHECK(adapter.has_value());
+    const int stream = adapter->stream_dim();
+    const int hidden = adapter->hidden;
+
+    std::vector<float> anchor(static_cast<std::size_t>(stream));
+    std::vector<float> s_prev(static_cast<std::size_t>(stream));
+    for (int i = 0; i < stream; ++i) {
+        anchor[static_cast<std::size_t>(i)] = 0.5f + 0.01f * static_cast<float>(i);
+        s_prev[static_cast<std::size_t>(i)] = -0.25f + 0.02f * static_cast<float>(i);
+    }
+
+    const auto stream_rms = [](const std::vector<float>& x, int s) {
+        double sum = 0.0;
+        for (int d = 0; d < 4; ++d) {
+            const float v = x[static_cast<std::size_t>(s * 4 + d)];
+            sum += static_cast<double>(v) * v;
+        }
+        return std::sqrt(static_cast<float>(sum / 4.0f) + 1e-6f);
+    };
+
+    std::vector<float> h = anchor;
+    seppia::models::qwen4::apply_entry_host(*adapter, 1, anchor, s_prev, h);
+    for (int s = 0; s < 2; ++s) {
+        const float rms_s = stream_rms(s_prev, s);
+        const float rms_a = stream_rms(anchor, s);
+        std::vector<float> ns(4);
+        for (int d = 0; d < 4; ++d) ns[static_cast<std::size_t>(d)] = s_prev[static_cast<std::size_t>(s * 4 + d)] / rms_s;
+        const float rms_ns = stream_rms(ns, 0);
+        for (int d = 0; d < 4; ++d) {
+            const auto idx = static_cast<std::size_t>(s * 4 + d);
+            const float s_hat = ns[static_cast<std::size_t>(d)] * (rms_a / rms_ns);
+            SEPPIA_TEST_CHECK(std::abs(h[idx] - (anchor[idx] + 0.5f * (s_hat - anchor[idx]))) < 1e-5f);
+        }
+    }
+    (void)hidden;
+
+    std::vector<float> mixed = anchor;
+    seppia::models::qwen4::apply_mixer_host(*adapter, 3, 1, s_prev, mixed);
+    for (int i = 0; i < stream; ++i) {
+        SEPPIA_TEST_CHECK(std::abs(mixed[static_cast<std::size_t>(i)] -
+                                   1.25f * anchor[static_cast<std::size_t>(i)]) < 1e-5f);
+    }
+    fs::remove_all(dir);
+}
+
 }  // namespace
 
 int main() {
@@ -150,5 +209,6 @@ int main() {
         test_load_adapter();
         test_visit_plan();
         test_zero_gates_are_identity();
+        test_folded_gate_semantics();
     });
 }

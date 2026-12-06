@@ -73,6 +73,8 @@ struct SchedulerStats {
     int waiting = 0;
     bool running = false;
     int max_queue = 0;
+    int active = 0;
+    int capacity = 1;
 };
 
 class Scheduler {
@@ -89,17 +91,31 @@ class Scheduler {
     void close();
 
   private:
+    struct Slot {
+        std::shared_ptr<Job> job;
+        int emitted = 0;
+        bool started = false;
+    };
+
     void worker_loop();
+    void worker_loop_serial();
+    void worker_loop_slots();
     void run_job(Job& job);
+    bool step_slot(int index);
+    void release_slot(Slot& slot, const char* reason);
+    int busy_slots() const;
+    void fail_waiting(const char* reason);
 
     Engine& engine_;
     const std::vector<int32_t> stop_list_;
     const std::unordered_set<int32_t> stop_set_;
     const int max_queue_;
+    const int capacity_;
     mutable std::mutex mu_;
     std::condition_variable cv_;
     std::deque<std::shared_ptr<Job>> waiting_;
     std::shared_ptr<Job> active_;
+    std::vector<Slot> slots_;
     bool closed_ = false;
     std::thread worker_;
 };

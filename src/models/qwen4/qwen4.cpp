@@ -544,7 +544,6 @@ void Qwen4Runtime::load_loop_adapter() {
     }
     cuda::sync_download(stream_.get());
 }
-}
 
 void Qwen4Runtime::loop_before(nn::Ctx& c, const LoopVisit& visit, int rows,
                                nn::Tensor<__nv_bfloat16> hc_state) const {

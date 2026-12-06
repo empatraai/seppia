@@ -508,7 +508,7 @@ void Qwen4Runtime::load_loop_adapter() {
     const std::size_t prev_off = loop_pack.add("loop_prev", rows * stream * sizeof(__nv_bfloat16), k_align);
     const std::size_t scratch_off = loop_pack.add("loop_scratch", rows * stream * sizeof(float), k_align);
     const std::size_t mid_off = loop_pack.add("loop_mid", rows * static_cast<std::size_t>(loop_->rank) * sizeof(float), k_align);
-    const std::size_t rms_off = loop_pack.add("loop_rms", rows * 3 * static_cast<std::size_t>(loop_->hc_count) * sizeof(float), k_align);
+    const std::size_t rms_off = loop_pack.add("loop_rms", rows * 4 * static_cast<std::size_t>(loop_->hc_count) * sizeof(float), k_align);
     state_->loop_arena.resize(loop_pack.finish());
     state_->loop_anchor = reinterpret_cast<__nv_bfloat16*>(state_->loop_arena.at(anchor_off));
     state_->loop_prev = reinterpret_cast<__nv_bfloat16*>(state_->loop_arena.at(prev_off));

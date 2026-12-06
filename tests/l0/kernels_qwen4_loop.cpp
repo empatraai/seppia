@@ -129,7 +129,7 @@ void test_entry_parity() {
     DeviceArray<float> gm(adapter.entry_gm);
     DeviceArray<float> scratch(kRows * kStream);
     DeviceArray<float> mid(kRows * kRank);
-    DeviceArray<float> rms(kRows * 3 * kHc);
+    DeviceArray<float> rms(kRows * 4 * kHc);
 
     kloop::Entry args{};
     args.anchor = anchor.get();
@@ -187,7 +187,7 @@ void test_mixer_parity() {
     DeviceArray<float> dkappa(mixer.dkappa);
     DeviceArray<float> scratch(kRows * kStream);
     DeviceArray<float> mid(kRows * kRank);
-    DeviceArray<float> rms(kRows * 3 * kHc);
+    DeviceArray<float> rms(kRows * 4 * kHc);
 
     kloop::Mixer args{};
     args.src = src.get();
@@ -241,7 +241,7 @@ void test_zero_gates_identity() {
     DeviceArray<float> gm(adapter.entry_gm);
     DeviceArray<float> scratch(kRows * kStream);
     DeviceArray<float> mid(kRows * kRank);
-    DeviceArray<float> rms(kRows * 3 * kHc);
+    DeviceArray<float> rms(kRows * 4 * kHc);
 
     kloop::Entry args{};
     args.anchor = anchor.get();

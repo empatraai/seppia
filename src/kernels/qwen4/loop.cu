@@ -48,7 +48,32 @@ __global__ void rms_kernel(const T* x, float* rms, int hc, int hidden, int offse
         __syncthreads();
     }
     if (threadIdx.x == 0) {
-        rms[static_cast<std::size_t>(row) * 3 * hc + offset + s] =
+        rms[static_cast<std::size_t>(row) * 4 * hc + offset + s] =
+            sqrtf(reduce[0] / static_cast<float>(hidden) + k_eps);
+    }
+}
+
+template <class T>
+__global__ void norm_rms_kernel(const T* x, const float* w, float* rms, int hc, int hidden,
+                                int offset) {
+    const int row = blockIdx.x;
+    const int s = blockIdx.y;
+    const T* src = x + (static_cast<std::size_t>(row) * hc + s) * hidden;
+    const float* weight = w + s * hidden;
+    __shared__ float reduce[k_threads];
+    double sum = 0.0;
+    for (int d = threadIdx.x; d < hidden; d += blockDim.x) {
+        const float v = load_as_f32<T>(src[d]) * (1.0f + weight[d]);
+        sum += static_cast<double>(v) * v;
+    }
+    reduce[threadIdx.x] = static_cast<float>(sum);
+    __syncthreads();
+    for (int step = blockDim.x / 2; step > 0; step >>= 1) {
+        if (threadIdx.x < step) reduce[threadIdx.x] += reduce[threadIdx.x + step];
+        __syncthreads();
+    }
+    if (threadIdx.x == 0) {
+        rms[static_cast<std::size_t>(row) * 4 * hc + offset + s] =
             sqrtf(reduce[0] / static_cast<float>(hidden) + k_eps);
     }
 }
@@ -61,7 +86,7 @@ __global__ void mid_kernel(const __nv_bfloat16* prev, const __nv_bfloat16* ancho
     const int r = blockIdx.y;
     const int stream = hc * hidden;
     const int in_dim = entry ? 2 * stream : stream;
-    const float* rr = rms + static_cast<std::size_t>(row) * 3 * hc;
+    const float* rr = rms + static_cast<std::size_t>(row) * 4 * hc;
     __shared__ float reduce[k_threads];
     double acc = 0.0;
     for (int d = threadIdx.x; d < in_dim; d += blockDim.x) {
@@ -111,7 +136,7 @@ __global__ void combine_kernel(const __nv_bfloat16* anchor, const __nv_bfloat16*
     const int stream = hc * hidden;
     if (idx >= stream) return;
     const int s = idx / hidden;
-    const float* rr = rms + static_cast<std::size_t>(row) * 3 * hc;
+    const float* rr = rms + static_cast<std::size_t>(row) * 4 * hc;
     const std::size_t off = static_cast<std::size_t>(row) * stream;
     const float ratio = match ? rr[s] / rr[2 * hc + s] : 1.0f;
     const float d = delta[off + idx];
@@ -119,7 +144,7 @@ __global__ void combine_kernel(const __nv_bfloat16* anchor, const __nv_bfloat16*
     if (entry) {
         const float af = to_f32(anchor[off + idx]);
         const float s_hat =
-            normed(prev + off, norm_s_w, 1.0f / rr[hc + s], idx) * (rr[s] / rr[hc + s]);
+            normed(prev + off, norm_s_w, 1.0f / rr[hc + s], idx) * (rr[s] / rr[3 * hc + s]);
         value = af + g1[idx] * (s_hat - af) + tanhf(g2[idx]) * d * ratio;
     } else {
         const float x = to_f32(out[off + idx]);
@@ -142,6 +167,8 @@ void apply_entry(const Entry& args, cudaStream_t stream) {
         args.anchor, args.rms, hc, args.hidden, 0);
     rms_kernel<__nv_bfloat16><<<dim3(args.rows, hc), k_threads, 0, stream>>>(
         args.prev, args.rms, hc, args.hidden, hc);
+    norm_rms_kernel<__nv_bfloat16><<<dim3(args.rows, hc), k_threads, 0, stream>>>(
+        args.prev, args.norm_s, args.rms, hc, args.hidden, 3 * hc);
     mid_kernel<<<dim3(args.rows, args.rank), k_threads, 0, stream>>>(
         args.prev, args.anchor, args.norm_s, args.norm_a, nullptr, args.rms, args.a, args.mid, hc,
         args.hidden, args.rank, true);

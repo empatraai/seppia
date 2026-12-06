@@ -1,5 +1,6 @@
 #include "kernels/attn/common.cuh"
 #include "kernels/attn/gqa_qsa.h"
+#include "core/host/os.h"
 
 #include <algorithm>
 #include <atomic>
@@ -14,11 +15,7 @@ namespace {
 std::atomic<int> g_qsa_union_override{-1};
 
 bool env_qsa_union_default() noexcept {
-    static const bool enabled = []() {
-        const char* v = std::getenv("SEPPIA_QSA_UNION");
-        if (!v || v[0] == '\0') return true;
-        return std::atoi(v) != 0;
-    }();
+    static const bool enabled = env::integer_or("SEPPIA_QSA_UNION", 1) != 0;
     return enabled;
 }
 
@@ -1944,11 +1941,7 @@ bool qsa_union_enabled() noexcept {
 int qsa_union_mode() noexcept {
     const int ov = g_qsa_union_override.load(std::memory_order_relaxed);
     if (ov >= 0) return ov;
-    static const int mode = []() {
-        const char* v = std::getenv("SEPPIA_QSA_UNION");
-        if (!v || v[0] == '\0') return 1;
-        return std::atoi(v);
-    }();
+    static const int mode = env::integer_or("SEPPIA_QSA_UNION", 1);
     return mode;
 }
 

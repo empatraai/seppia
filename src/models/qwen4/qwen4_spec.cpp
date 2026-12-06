@@ -2,6 +2,7 @@
 
 #include "core/cuda/check.h"
 #include "core/host/check.h"
+#include "core/host/os.h"
 #include "models/qwen4/qwen4_kernels.h"
 
 #include <cuda_runtime.h>
@@ -165,7 +166,9 @@ SpecStats Qwen4Runtime::run_spec_decode(
     const float* first_logits_dev, int start_pos, int max_new_tokens, const Sampling& sampling,
     std::span<const int32_t> stop_ids, draft::Drafter& drafter,
     const std::function<bool(std::span<const int32_t>)>& on_tokens, CancelToken cancel) {
-    if (!sampling.forced.empty() || state_->gdn_conv_snap.empty()) {
+    const bool looped = loop_.has_value() && loop_->passes > 1;
+    const bool loop_spec = env::flag("SEPPIA_LOOP_SPEC").value_or(false);
+    if (!sampling.forced.empty() || state_->gdn_conv_snap.empty() || (looped && !loop_spec)) {
         return run_plain_decode(first_logits_dev, start_pos, max_new_tokens, sampling, stop_ids,
                                 on_tokens, cancel);
     }

@@ -154,7 +154,7 @@ class DiskStore final : public Store {
         const Slot* best = nullptr;
         for (const Slot& s : slots_) {
             const auto& toks = s.meta->entry.tokens;
-            if (toks.size() < min_len || toks.size() >= prompt.size()) continue;
+            if (toks.size() < min_len || toks.size() > prompt.size()) continue;
             if (best && toks.size() <= best->meta->entry.tokens.size()) continue;
             if (std::equal(toks.begin(), toks.end(), prompt.begin())) {
                 best = &s;

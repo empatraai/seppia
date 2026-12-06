@@ -150,7 +150,7 @@ Session::PrefillOutcome Session::prepare_and_prefill(const Prompt& prompt, Cance
         park_checkpoint();
 
         bool restored = false;
-        if (meta != nullptr && !meta->entry.tokens.empty() && meta->entry.tokens.size() < n) {
+        if (meta != nullptr && !meta->entry.tokens.empty() && meta->entry.tokens.size() <= n) {
             const int matched = static_cast<int>(meta->entry.tokens.size());
             std::vector<DeviceSpan> dst = runtime_.park_write_spans(matched);
             if (drafter_ != nullptr) {

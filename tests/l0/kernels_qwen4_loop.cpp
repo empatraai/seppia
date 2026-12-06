@@ -88,6 +88,14 @@ void check_close(const std::vector<float>& got, const std::vector<float>& want, 
     }
     if (max_err > tol) {
         std::printf("%s: max abs error %.5f exceeds %.5f\n", what, max_err, tol);
+        for (std::size_t i = 0; i < got.size() && i < 8; ++i) {
+            std::printf("  [%zu] got %.6f want %.6f\n", i, got[i], want[i]);
+        }
+        std::size_t worst = 0;
+        for (std::size_t i = 1; i < got.size(); ++i) {
+            if (std::fabs(got[i] - want[i]) > std::fabs(got[worst] - want[worst])) worst = i;
+        }
+        std::printf("  worst [%zu] got %.6f want %.6f\n", worst, got[worst], want[worst]);
         SEPPIA_TEST_CHECK(max_err <= tol);
     }
 }

@@ -1952,8 +1952,8 @@ PrefillResult Qwen4Runtime::prefill(const PrefillRequest& req, draft::Drafter* d
                                      chunk_toks.end());
         done += n;
         state_->cur_pos = pos0 + n;
-        loop_phase_prof_report();
     }
+    loop_phase_prof_report();
 
     if (has_images) {
         cuda::sync_setup(stream_.get());

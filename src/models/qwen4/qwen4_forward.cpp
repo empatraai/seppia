@@ -853,7 +853,13 @@ nn::Tensor<__nv_bfloat16> Qwen4Runtime::run_qsa_layer(nn::Ctx& c, const LayerWei
     const int idx_hd = model_.indexer_head_dim > 0 ? model_.indexer_head_dim : k_idx_head_dim;
     const int idx_ratio =
         model_.indexer_compress_ratio > 0 ? model_.indexer_compress_ratio : k_idx_compress;
-    const int idx_budget = model_.indexer_budget > 0 ? model_.indexer_budget : k_idx_budget;
+    // Diagnostic override: the sparse QSA path (indexer scan + top-k + sealed gather) scales
+    // with this budget, so lowering it isolates that cost from the weight-streaming floor.
+    static const int idx_budget_env = env::integer("SEPPIA_QSA_BUDGET").value_or(0);
+    const int idx_budget_raw =
+        idx_budget_env > 0 ? idx_budget_env
+                           : (model_.indexer_budget > 0 ? model_.indexer_budget : k_idx_budget);
+    const int idx_budget = (idx_budget_raw / idx_ratio) * idx_ratio;
     const int top_blocks = idx_budget / idx_ratio;
 
     const kernels::attn::GqaShape shape{
@@ -1106,7 +1112,10 @@ nn::Tensor<__nv_bfloat16> Qwen4Runtime::run_qsa_layer(nn::Ctx& c, const LayerWei
             dec.gate_row_stride = gate_rs;
             dec.m = tokens;
             dec.format = state_->kv_fmt;
-            static const bool seal_l2 = env::flag("SEPPIA_SEAL_L2").value_or(true);
+            // Evict-first on sealed KV measured -0.9% decode on RTX 4090 (193.8 -> 192.0
+            // tok/s, seal3, 4K): the same packed blocks are re-read by every q-group row
+            // inside one launch, so evicting them on first touch drops that reuse.
+            static const bool seal_l2 = env::flag("SEPPIA_SEAL_L2").value_or(false);
             dec.use_l2 = seal_l2 &&
                          cfg_.profile.precision.paths.l2_hints == gpu::L2HintMode::evict_first &&
                          cfg_.facts.has_l2_evict_first;

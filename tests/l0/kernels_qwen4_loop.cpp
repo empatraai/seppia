@@ -163,6 +163,17 @@ void test_entry_parity() {
     for (int i = 0; i < 8; ++i) std::printf(" %.5f", host_h[static_cast<std::size_t>(i)]);
     std::printf("\ngpu   :");
     for (int i = 0; i < 8; ++i) std::printf(" %.5f", gpu_h[static_cast<std::size_t>(i)]);
+    std::printf("\nprev  :");
+    for (int i = 0; i < 8; ++i) std::printf(" %.5f", prev_f[static_cast<std::size_t>(i)]);
+    const std::vector<float> rr = rms.download();
+    std::printf("\nrms_a :");
+    for (int s2 = 0; s2 < kHc; ++s2) std::printf(" %.5f", rr[static_cast<std::size_t>(s2)]);
+    std::printf(" rms_s:");
+    for (int s2 = 0; s2 < kHc; ++s2) std::printf(" %.5f", rr[static_cast<std::size_t>(kHc + s2)]);
+    std::printf(" rms_d:");
+    for (int s2 = 0; s2 < kHc; ++s2) std::printf(" %.5f", rr[static_cast<std::size_t>(2 * kHc + s2)]);
+    std::printf(" rms_ns:");
+    for (int s2 = 0; s2 < kHc; ++s2) std::printf(" %.5f", rr[static_cast<std::size_t>(3 * kHc + s2)]);
     std::printf("\ngs    :");
     for (int i = 0; i < 4; ++i) std::printf(" %.5f", adapter.entry_gs[static_cast<std::size_t>(kStream + i)]);
     std::printf(" gm:");

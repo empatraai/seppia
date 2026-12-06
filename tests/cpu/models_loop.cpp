@@ -4,6 +4,7 @@
 #include <nlohmann/json.hpp>
 
 #include <cstdint>
+#include <cmath>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -116,11 +117,38 @@ void test_visit_plan() {
     fs::remove_all(dir);
 }
 
+
+void test_zero_gates_are_identity() {
+    const fs::path dir = make_adapter();
+    auto adapter = seppia::models::qwen4::load_loop(dir);
+    SEPPIA_TEST_CHECK(adapter.has_value());
+    const int stream = adapter->stream_dim();
+
+    std::vector<float> anchor(static_cast<std::size_t>(stream));
+    std::vector<float> s_prev(static_cast<std::size_t>(stream));
+    for (int i = 0; i < stream; ++i) {
+        anchor[static_cast<std::size_t>(i)] = 0.5f + 0.01f * static_cast<float>(i);
+        s_prev[static_cast<std::size_t>(i)] = -0.25f + 0.02f * static_cast<float>(i);
+    }
+
+    std::vector<float> h = anchor;
+    seppia::models::qwen4::apply_entry_host(*adapter, 1, anchor, s_prev, h);
+    for (int i = 0; i < stream; ++i) SEPPIA_TEST_CHECK(std::abs(h[static_cast<std::size_t>(i)] -
+                                                               anchor[static_cast<std::size_t>(i)]) < 1e-5f);
+
+    std::vector<float> mixed = anchor;
+    seppia::models::qwen4::apply_mixer_host(*adapter, 3, 1, s_prev, mixed);
+    for (int i = 0; i < stream; ++i) SEPPIA_TEST_CHECK(std::abs(mixed[static_cast<std::size_t>(i)] -
+                                                                anchor[static_cast<std::size_t>(i)]) < 1e-5f);
+    fs::remove_all(dir);
+}
+
 }  // namespace
 
 int main() {
     return seppia::test::run("models_loop", [] {
         test_load_adapter();
         test_visit_plan();
+        test_zero_gates_are_identity();
     });
 }

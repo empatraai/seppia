@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <optional>
+#include <span>
 #include <vector>
 
 namespace seppia::models::qwen4 {
@@ -49,5 +50,10 @@ struct LoopAdapter {
 
 std::optional<LoopAdapter> load_loop(const std::filesystem::path& dir);
 std::vector<LoopVisit> loop_visits(const LoopAdapter& adapter, int num_layers);
+
+void apply_entry_host(const LoopAdapter& adapter, int pass, std::span<const float> anchor,
+                      std::span<const float> s_prev, std::span<float> h);
+void apply_mixer_host(const LoopAdapter& adapter, int layer, int pass,
+                      std::span<const float> m_src, std::span<float> h);
 
 }  // namespace seppia::models::qwen4

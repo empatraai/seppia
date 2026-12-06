@@ -682,6 +682,7 @@ std::size_t cache_layer(Weights& w, LayerWeights& lw, int experts, int slots, St
         vram += pool;
         t.planes[static_cast<std::size_t>(t.plane_count++)] = cache::Plane{
             static_cast<const std::byte*>(src[i]), static_cast<std::byte*>(dst[i]), stride};
+        if (i + 1 < 3) t.plane_w13_end = t.plane_count;
     }
     ex.w13 = dst[0] != nullptr ? dst[0] : ex.w13;
     ex.w13_scale = dst[1] != nullptr ? dst[1] : ex.w13_scale;

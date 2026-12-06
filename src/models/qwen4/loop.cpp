@@ -58,8 +58,10 @@ void low_rank(std::span<const float> in, std::span<const uint16_t> a,
     std::vector<float> mid(static_cast<std::size_t>(rank), 0.0f);
     for (int r = 0; r < rank; ++r) {
         double acc = 0.0;
-        const std::uint16_t* row = a.data() + static_cast<std::size_t>(r) * in_dim;
-        for (int d = 0; d < in_dim; ++d) acc += static_cast<double>(in[d]) * bf16_to_float(row[d]);
+        for (int d = 0; d < in_dim; ++d) {
+            acc += static_cast<double>(in[d]) *
+                   bf16_to_float(a[static_cast<std::size_t>(d) * rank + static_cast<std::size_t>(r)]);
+        }
         mid[static_cast<std::size_t>(r)] = static_cast<float>(acc);
     }
     out.assign(static_cast<std::size_t>(out_dim), 0.0f);

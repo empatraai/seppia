@@ -504,6 +504,8 @@ void Qwen4Runtime::loop_before(nn::Ctx& c, const LoopVisit& visit, int rows,
     (void)c;
     const int stream_dim = loop_->stream_dim();
     const std::size_t row_bytes = static_cast<std::size_t>(rows) * stream_dim * sizeof(__nv_bfloat16);
+    SEPPIA_CHECK(state_->loop_anchor != nullptr, "qwen4: loop anchor missing at capture");
+    SEPPIA_CHECK(row_bytes > 0, "qwen4: loop capture with zero rows");
     if (visit.capture_anchor) {
         CUDA_CHECK(cudaMemcpyAsync(state_->loop_anchor, hc_state.data, row_bytes,
                                    cudaMemcpyDeviceToDevice, stream_.get()));
@@ -619,6 +621,9 @@ void Qwen4Runtime::allocate_scratch() {
     state_->loop_anchor = reinterpret_cast<__nv_bfloat16*>(state_->loop_arena.at(anchor_off));
     state_->loop_prev = reinterpret_cast<__nv_bfloat16*>(state_->loop_arena.at(prev_off));
     state_->loop_scratch = reinterpret_cast<float*>(state_->loop_arena.at(scratch_off));
+    SEPPIA_CHECK(state_->loop_anchor != nullptr && state_->loop_prev != nullptr &&
+                     state_->loop_scratch != nullptr && loop_rows_ > 0,
+                 "qwen4: loop buffers were not allocated");
 
     const auto upload = [this](const std::vector<float>& host) {
         cuda::DeviceBuffer buffer(host.size() * sizeof(float));

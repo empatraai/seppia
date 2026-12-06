@@ -1224,6 +1224,20 @@ nn::Tensor<__nv_bfloat16> Qwen4Runtime::run_qsa_layer(nn::Ctx& c, const LayerWei
     return out;
 }
 
+
+namespace {
+
+cudaEvent_t moe_fill_event() {
+    static cudaEvent_t ev = [] {
+        cudaEvent_t e = nullptr;
+        CUDA_CHECK(cudaEventCreateWithFlags(&e, cudaEventDisableTiming));
+        return e;
+    }();
+    return ev;
+}
+
+}  // namespace
+
 void Qwen4Runtime::run_moe_and_combine(nn::Ctx& c, const LayerWeights& lw,
                                        nn::Tensor<const __nv_bfloat16> x, bool x_q8_ready,
                                        nn::Tensor<__nv_bfloat16> hc_state, const float* inject_w,
@@ -1397,6 +1411,13 @@ void Qwen4Runtime::run_moe_and_combine(nn::Ctx& c, const LayerWeights& lw,
 
     const int unique_max = std::min(shape.experts, tokens * shape.top_k);
     const int passes = cache.active() ? math::ceil_div(unique_max, cache.slots) : 1;
+    // Copy-engine fill: the down planes stream over PCIe on the aux stream while the up
+    // projection runs, instead of a fill kernel that occupies the SMs and stalls the GEMM.
+    static const bool copy_fill = env::str("SEPPIA_MOE_FILL") == "copy";
+    const bool overlap_fill =
+        copy_fill && state_->aux_stream && cache.active() && cache.plane_w13_end > 0 &&
+        cache.plane_w13_end < cache.plane_count;
+
     for (int pass = 0; pass < passes; ++pass) {
         auto pass_scope = c.scope();
         kernels::moe::RouteWork pass_work = work;
@@ -1410,14 +1431,27 @@ void Qwen4Runtime::run_moe_and_combine(nn::Ctx& c, const LayerWeights& lw,
                 pass_work.tiles_n = reinterpret_cast<int32_t*>(pass_work.tiles + max_tiles);
                 kernels::moe::cache::admit(cache, work, pass, pass_work.tiles,
                                            pass_work.tiles_n, c.stream);
-                kernels::moe::cache::fill(cache, cfg_.facts.sms, c.stream);
+                if (copy_fill) {
+                    kernels::moe::cache::fetch_jobs(cache, c.stream);
+                    kernels::moe::cache::fill_copy(cache, 0, cache.plane_w13_end, c.stream);
+                } else {
+                    kernels::moe::cache::fill(cache, cfg_.facts.sms, c.stream);
+                }
             }
+        }
+        if (overlap_fill) {
+            kernels::moe::cache::fill_copy(cache, cache.plane_w13_end, cache.plane_count,
+                                           state_->aux_stream.get());
+            CUDA_CHECK(cudaEventRecord(moe_fill_event(), state_->aux_stream.get()));
         }
         run_moe_prefill_stage(c, lw.moe.experts, lw.moe.experts.w13_format,
                               lw.moe.experts.gate_up, true, x_u16, tokens, shape.hidden, tokens,
                               pass_work, act_u16, cfg_.facts, shape,
                               kernels::moe::wgemm_gate_up_fp8, kernels::moe::wgemm_gate_up_q8,
                               kernels::moe::wgemm_gate_up_int8, kernels::moe::wgemm_gate_up);
+        if (overlap_fill) {
+            CUDA_CHECK(cudaStreamWaitEvent(c.stream, moe_fill_event()));
+        }
         run_moe_prefill_stage(c, lw.moe.experts, lw.moe.experts.w2_format,
                               weights::GateUpLayout::interleaved, false, act_u16,
                               tokens * shape.top_k, shape.inter, tokens, pass_work, down_u16,

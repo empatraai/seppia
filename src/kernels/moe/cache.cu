@@ -299,6 +299,74 @@ void admit(const Table& t, const RouteWork& work, int pass, TileDesc* tiles, int
     CUDA_CHECK(cudaGetLastError());
 }
 
+
+namespace {
+
+struct JobMirror {
+    int32_t* slot = nullptr;
+    int32_t* expert = nullptr;
+    uint32_t* ctl = nullptr;
+    bool ok = false;
+};
+
+JobMirror& job_mirror() {
+    static JobMirror m = [] {
+        JobMirror out{};
+        if (cudaHostAlloc(&out.slot, k_max_experts * sizeof(int32_t), cudaHostAllocDefault) !=
+                cudaSuccess ||
+            cudaHostAlloc(&out.expert, k_max_experts * sizeof(int32_t), cudaHostAllocDefault) !=
+                cudaSuccess ||
+            cudaHostAlloc(&out.ctl, k_ctl_words * sizeof(uint32_t), cudaHostAllocDefault) !=
+                cudaSuccess) {
+            if (out.slot != nullptr) cudaFreeHost(out.slot);
+            if (out.expert != nullptr) cudaFreeHost(out.expert);
+            if (out.ctl != nullptr) cudaFreeHost(out.ctl);
+            out = JobMirror{};
+            return out;
+        }
+        out.ok = true;
+        return out;
+    }();
+    return m;
+}
+
+}  // namespace
+
+void fetch_jobs(const Table& t, Stream stream) {
+    JobMirror& m = job_mirror();
+    if (!m.ok) return;
+    const int n = t.slots < k_max_experts ? t.slots : k_max_experts;
+    CUDA_CHECK(cudaMemcpyAsync(m.ctl, t.ctl, k_ctl_words * sizeof(uint32_t),
+                               cudaMemcpyDeviceToHost, stream));
+    CUDA_CHECK(cudaMemcpyAsync(m.slot, t.job_slot, static_cast<std::size_t>(n) * sizeof(int32_t),
+                               cudaMemcpyDeviceToHost, stream));
+    CUDA_CHECK(cudaMemcpyAsync(m.expert, t.job_expert,
+                               static_cast<std::size_t>(n) * sizeof(int32_t),
+                               cudaMemcpyDeviceToHost, stream));
+    CUDA_CHECK(cudaStreamSynchronize(stream));
+}
+
+void fill_copy(const Table& t, int plane_lo, int plane_hi, Stream stream) {
+    JobMirror& m = job_mirror();
+    if (!m.ok || t.plane_count <= 0) return;
+    const int lo = plane_lo > 0 ? plane_lo : 0;
+    const int hi = plane_hi < t.plane_count ? plane_hi : t.plane_count;
+    if (lo >= hi) return;
+    const int limit = t.slots < k_max_experts ? t.slots : k_max_experts;
+    const int jobs = static_cast<int>(m.ctl[2]) < limit ? static_cast<int>(m.ctl[2]) : limit;
+    for (int j = 0; j < jobs; ++j) {
+        const int slot = m.slot[j];
+        const int e = m.expert[j];
+        if (slot < 0 || slot >= t.slots || e < 0 || e >= t.experts) continue;
+        for (int p = lo; p < hi; ++p) {
+            const Plane& pl = t.planes[static_cast<std::size_t>(p)];
+            CUDA_CHECK(cudaMemcpyAsync(pl.dst + static_cast<std::size_t>(slot) * pl.stride_bytes,
+                                       pl.src + static_cast<std::size_t>(e) * pl.stride_bytes,
+                                       pl.stride_bytes, cudaMemcpyDefault, stream));
+        }
+    }
+}
+
 void fill(const Table& t, int sms, Stream stream) {
     const unsigned grid = static_cast<unsigned>((sms > 0 ? sms : 1) * k_fill_blocks_per_sm);
     fill_kernel<<<grid, k_fill_threads, 0, stream>>>(t);

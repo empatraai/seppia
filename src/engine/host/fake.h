@@ -37,6 +37,7 @@ class FakeEngine final : public Engine {
         int image_count = 0;
         int image_tokens = 0;
         int yielded_tokens = 0;
+        int slot = -1;
         FinishReason finish = FinishReason::stop;
         bool cancelled = false;
         bool done = false;
@@ -65,6 +66,8 @@ class FakeEngine final : public Engine {
 
   private:
     struct SlotState {
+        std::vector<int32_t> prompt;
+        std::vector<int32_t> last_seq;
         std::vector<int32_t> output;
         std::vector<int32_t> emitted;
         std::unordered_set<int32_t> stops;

@@ -63,7 +63,10 @@ void FakeEngine::slot_begin(int slot, const Prompt& prompt, int max_new_tokens,
     for (const PromptImage& img : prompt.images) image_tokens += image_tile_tokens(img);
 
     SlotState& st = slot_state(slot);
+    const std::vector<int32_t> previous = st.last_seq;
     st = SlotState{};
+    st.last_seq = previous;
+    st.prompt.assign(prompt.ids.begin(), prompt.ids.end());
     st.prompt_tokens = prompt_tokens;
     st.requested = std::max(0, max_new_tokens);
     st.stops = std::unordered_set<int32_t>(stop_ids.begin(), stop_ids.end());
@@ -92,9 +95,10 @@ void FakeEngine::slot_begin(int slot, const Prompt& prompt, int max_new_tokens,
             static_cast<int>(prompt.images.size()),
             image_tokens,
         });
-        if (!last_seq_.empty() && last_seq_.size() < prompt.ids.size() &&
-            std::equal(last_seq_.begin(), last_seq_.end(), prompt.ids.begin())) {
-            st.reused = static_cast<int>(last_seq_.size());
+        calls_.back().slot = slot;
+        if (!st.last_seq.empty() && st.last_seq.size() < prompt.ids.size() &&
+            std::equal(st.last_seq.begin(), st.last_seq.end(), prompt.ids.begin())) {
+            st.reused = static_cast<int>(st.last_seq.size());
             st.reuse = ReuseMode::extend;
         }
     }
@@ -179,7 +183,9 @@ SlotTick FakeEngine::slot_step(int slot) {
         calls_[st.call_idx].finish = st.finish;
         calls_[st.call_idx].cancelled = st.cancelled;
         calls_[st.call_idx].done = true;
-        last_seq_.assign(st.output.begin(), st.output.end());
+        st.last_seq = st.prompt;
+        st.last_seq.insert(st.last_seq.end(), st.emitted.begin(), st.emitted.end());
+        last_seq_ = st.last_seq;
         stats_.used_ctx_tokens = static_cast<int>(last_seq_.size());
         stats_.last_request = stats;
     }

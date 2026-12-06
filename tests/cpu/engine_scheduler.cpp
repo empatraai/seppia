@@ -277,6 +277,90 @@ void test_slots_close_fails_running() {
     SEPPIA_TEST_CHECK(err_b.has_value() && err_b->find("shutting down") != std::string::npos);
 }
 
+
+void test_priority_order() {
+    std::mutex gate_mu;
+    std::condition_variable gate_cv;
+    bool started = false;
+    bool release = false;
+    std::mutex order_mu;
+    std::vector<int32_t> order;
+
+    FakeConfig cfg;
+    cfg.responder = [&](const Prompt& p) {
+        const int32_t tag = p.ids.empty() ? -1 : p.ids[0];
+        if (tag == 1) {
+            std::unique_lock lk(gate_mu);
+            started = true;
+            gate_cv.notify_all();
+            gate_cv.wait(lk, [&] { return release; });
+        }
+        {
+            std::lock_guard lk(order_mu);
+            order.push_back(tag);
+        }
+        return std::vector<int32_t>{tag * 10, 999};
+    };
+
+    FakeEngine engine(std::move(cfg));
+    Scheduler sched(engine, {999}, 8);
+
+    auto blocking = std::make_shared<Job>(std::vector<int32_t>{1}, 8, Sampling{}, std::vector<PromptImage>{}, 0);
+    SEPPIA_TEST_CHECK(sched.submit(blocking));
+    {
+        std::unique_lock lk(gate_mu);
+        gate_cv.wait(lk, [&] { return started; });
+    }
+
+    auto low = std::make_shared<Job>(std::vector<int32_t>{2}, 8, Sampling{}, std::vector<PromptImage>{}, 0);
+    auto high = std::make_shared<Job>(std::vector<int32_t>{3}, 8, Sampling{}, std::vector<PromptImage>{}, 3);
+    SEPPIA_TEST_CHECK(sched.submit(low));
+    SEPPIA_TEST_CHECK(sched.submit(high));
+
+    {
+        std::lock_guard lk(gate_mu);
+        release = true;
+    }
+    gate_cv.notify_all();
+
+    (void)drain_job(*blocking);
+    (void)drain_job(*low);
+    (void)drain_job(*high);
+
+    SEPPIA_TEST_EQ(order.size(), std::size_t{3});
+    SEPPIA_TEST_EQ(order[0], 1);
+    SEPPIA_TEST_EQ(order[1], 3);
+    SEPPIA_TEST_EQ(order[2], 2);
+}
+
+
+void test_affinity_keeps_conversation_on_slot() {
+    FakeConfig cfg;
+    cfg.slots = 4;
+    cfg.default_tokens.assign(2, 5);
+    FakeEngine engine(std::move(cfg));
+    Scheduler sched(engine, {}, 4);
+
+    auto run = [&](std::vector<int32_t> ids, uint64_t affinity) {
+        auto job = std::make_shared<Job>(std::move(ids), 2, Sampling{}, std::vector<PromptImage>{},
+                                         0, affinity);
+        SEPPIA_TEST_CHECK(sched.submit(job));
+        (void)drain_job(*job);
+        return job;
+    };
+
+    run({10, 11, 12}, 0xA);
+    run({20, 21, 22}, 0xB);
+    run({30, 31, 32}, 0xC);
+    run({40, 41, 42}, 0xD);
+
+    auto follow_up = run({30, 31, 32, 5, 5, 7}, 0xC);
+    const auto calls = engine.calls();
+    SEPPIA_TEST_EQ(calls.back().slot, 2);
+    SEPPIA_TEST_CHECK(follow_up->stats().has_value());
+    SEPPIA_TEST_EQ(follow_up->stats()->reused_tokens, 5);
+}
+
 }  // namespace
 
 int main() {
@@ -289,5 +373,7 @@ int main() {
         test_slots_bounded_queue();
         test_slots_cancel_one_keeps_other();
         test_slots_close_fails_running();
+        test_priority_order();
+        test_affinity_keeps_conversation_on_slot();
     });
 }

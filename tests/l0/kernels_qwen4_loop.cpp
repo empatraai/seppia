@@ -157,6 +157,17 @@ void test_entry_parity() {
         std::memcpy(bits.data(), out.download().data(), bits.size() * sizeof(uint16_t));
         return bits;
     }());
+    std::printf("anchor:");
+    for (int i = 0; i < 8; ++i) std::printf(" %.5f", anchor_f[static_cast<std::size_t>(i)]);
+    std::printf("\nhost  :");
+    for (int i = 0; i < 8; ++i) std::printf(" %.5f", host_h[static_cast<std::size_t>(i)]);
+    std::printf("\ngpu   :");
+    for (int i = 0; i < 8; ++i) std::printf(" %.5f", gpu_h[static_cast<std::size_t>(i)]);
+    std::printf("\ngs    :");
+    for (int i = 0; i < 4; ++i) std::printf(" %.5f", adapter.entry_gs[static_cast<std::size_t>(kStream + i)]);
+    std::printf(" gm:");
+    for (int i = 0; i < 4; ++i) std::printf(" %.5f", adapter.entry_gm[static_cast<std::size_t>(kStream + i)]);
+    std::printf("\n");
     check_close(gpu_h, host_h, 0.05f, "entry");
 }
 

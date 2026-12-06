@@ -1200,6 +1200,39 @@ std::size_t qsa_index_select_scratch_bytes(int max_m, int max_blocks) noexcept {
     return aligned_score_b + static_cast<std::size_t>(max_m) * k_topk_aux_bytes_per_row;
 }
 
+__global__ void qsa_sort_selected_kernel(int32_t* __restrict__ blocks, int top_blocks) {
+    extern __shared__ int32_t row_sel[];
+    int32_t* const sel =
+        blocks + static_cast<std::size_t>(blockIdx.x) * static_cast<std::size_t>(top_blocks);
+    int n = 1;
+    while (n < top_blocks) n <<= 1;
+    for (int i = static_cast<int>(threadIdx.x); i < n; i += static_cast<int>(blockDim.x)) {
+        const int v = (i < top_blocks) ? sel[i] : -1;
+        row_sel[i] = (v < 0) ? 0x7FFFFFFF : v;
+    }
+    __syncthreads();
+    for (int k = 2; k <= n; k <<= 1) {
+        for (int j = k >> 1; j > 0; j >>= 1) {
+            for (int i = static_cast<int>(threadIdx.x); i < n; i += static_cast<int>(blockDim.x)) {
+                const int ixj = i ^ j;
+                if (ixj > i) {
+                    const bool up = ((i & k) == 0);
+                    const int a = row_sel[i];
+                    const int b = row_sel[ixj];
+                    if ((a > b) == up) {
+                        row_sel[i] = b;
+                        row_sel[ixj] = a;
+                    }
+                }
+            }
+            __syncthreads();
+        }
+    }
+    for (int i = static_cast<int>(threadIdx.x); i < top_blocks; i += static_cast<int>(blockDim.x)) {
+        sel[i] = (row_sel[i] == 0x7FFFFFFF) ? -1 : row_sel[i];
+    }
+}
+
 void qsa_index_select(const QsaIndexSelect& args, Stream stream) {
     SEPPIA_CHECK(args.m >= 1, "qsa_index_select: invalid m");
     SEPPIA_CHECK(args.q_heads >= 1 && args.q_heads <= k_max_qsa_heads,
@@ -1292,6 +1325,15 @@ void qsa_index_select(const QsaIndexSelect& args, Stream stream) {
         qsa_select_topk_kernel<<<static_cast<unsigned>(args.m), k_topk_nt, 0, s>>>(
             scores, args.compress_ratio, top_blocks, args.pos0, args.pos_dev, max_blocks,
             args.selected_blocks, args.selected_counts);
+        CUDA_CHECK(cudaGetLastError());
+    }
+
+    if (args.sort_blocks && args.m <= 8 && top_blocks <= k_qsa_max_top_blocks) {
+        int pow2 = 1;
+        while (pow2 < top_blocks) pow2 <<= 1;
+        const std::size_t smem = static_cast<std::size_t>(pow2) * sizeof(int32_t);
+        qsa_sort_selected_kernel<<<static_cast<unsigned>(args.m), 256, smem, s>>>(
+            args.selected_blocks, top_blocks);
         CUDA_CHECK(cudaGetLastError());
     }
 }

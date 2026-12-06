@@ -41,11 +41,11 @@ struct GqaSmem {
 };
 
 __device__ __forceinline__ void decode_seal_half_aux(const char* __restrict__ aux_half, int kv,
-                                                     int lane, float (&mu)[4]) {
+                                                     int lane, float (&mu)[4], uint64_t pol = 0) {
     const uint32_t u_pack =
-        __ldg(reinterpret_cast<const uint16_t*>(aux_half + kv * 64 + 2 * lane));
-    const float m_val =
-        bf16_bits_to_f32(__ldg(reinterpret_cast<const uint16_t*>(aux_half + 128 + kv * 2)));
+        l2::ld_u16_pol(reinterpret_cast<const uint16_t*>(aux_half + kv * 64 + 2 * lane), pol);
+    const float m_val = bf16_bits_to_f32(
+        l2::ld_u16_pol(reinterpret_cast<const uint16_t*>(aux_half + 128 + kv * 2), pol));
 #pragma unroll
     for (int e = 0; e < 4; ++e) {
         mu[e] = m_val * static_cast<float>(static_cast<int>((u_pack >> (4 * e)) & 0xFu) - 8);
@@ -57,11 +57,11 @@ __device__ __forceinline__ void decode_seal_half_with_aux(const char* __restrict
                                                           int slot,
                                                           const uint16_t* __restrict__ lut,
                                                           int lane, const float (&mu)[4],
-                                                          float (&out)[4]) {
+                                                          float (&out)[4], uint64_t pol = 0) {
     constexpr int k_nw_tok = 4 * B;
     const auto* const words = reinterpret_cast<const uint32_t*>(blk_half + slot * B * 16);
     // Warp-shuffle circular word broadcast avoids local-memory array indexing spills.
-    const uint32_t w_lane = (lane < k_nw_tok) ? __ldg(words + lane) : 0u;
+    const uint32_t w_lane = (lane < k_nw_tok) ? l2::ld_u32_pol(words + lane, pol) : 0u;
     const int bit0 = B * 4 * lane;
     const int wi0 = bit0 >> 5;
     const int rel0 = bit0 & 31;
@@ -74,8 +74,8 @@ __device__ __forceinline__ void decode_seal_half_with_aux(const char* __restrict
         s2 = __shfl_sync(0xFFFFFFFFu, w_lane, wi2);
     }
 
-    const float a_sc =
-        bf16_bits_to_f32(__ldg(reinterpret_cast<const uint16_t*>(blk_half + B * 256) + slot));
+    const float a_sc = bf16_bits_to_f32(
+        l2::ld_u16_pol(reinterpret_cast<const uint16_t*>(blk_half + B * 256) + slot, pol));
 #pragma unroll
     for (int e = 0; e < 4; ++e) {
         const uint32_t w10 = extract_w10<B>(s0, s1, s2, rel0 + B * e);
@@ -88,10 +88,10 @@ template <int B, int LutMode>
 __device__ __forceinline__ void decode_seal_half_token(const char* __restrict__ blk_half,
                                                        const char* __restrict__ aux_half, int kv,
                                                        int slot, const uint16_t* __restrict__ lut,
-                                                       int lane, float (&out)[4]) {
+                                                       int lane, float (&out)[4], uint64_t pol = 0) {
     float mu[4];
-    decode_seal_half_aux(aux_half, kv, lane, mu);
-    decode_seal_half_with_aux<B, LutMode>(blk_half, slot, lut, lane, mu, out);
+    decode_seal_half_aux(aux_half, kv, lane, mu, pol);
+    decode_seal_half_with_aux<B, LutMode>(blk_half, slot, lut, lane, mu, out, pol);
 }
 
 __device__ __forceinline__ uint32_t gqa_clamped_f16x2(float a, float b) {
@@ -201,14 +201,16 @@ __device__ __forceinline__ void gqa_tc_load_seal_row(
     const auto* const cptr = static_cast<const char*>(cache);
     const auto* const aptr = static_cast<const char*>(aux_cache);
     if (bi != cached_bi) {
-        decode_seal_half_aux(aptr + hb0 * k_seal_aux_bytes, k_kv_slot, lane, mu0);
-        decode_seal_half_aux(aptr + hb1 * k_seal_aux_bytes, k_kv_slot, lane, mu1);
+        decode_seal_half_aux(aptr + hb0 * k_seal_aux_bytes, k_kv_slot, lane, mu0, pol);
+        decode_seal_half_aux(aptr + hb1 * k_seal_aux_bytes, k_kv_slot, lane, mu1, pol);
         cached_bi = bi;
     }
     float x0[4];
     float x1[4];
-    decode_seal_half_with_aux<k_bits, LutMode>(cptr + hb0 * k_blk_bytes, slot, lut, lane, mu0, x0);
-    decode_seal_half_with_aux<k_bits, LutMode>(cptr + hb1 * k_blk_bytes, slot, lut, lane, mu1, x1);
+    decode_seal_half_with_aux<k_bits, LutMode>(cptr + hb0 * k_blk_bytes, slot, lut, lane, mu0, x0,
+                                               pol);
+    decode_seal_half_with_aux<k_bits, LutMode>(cptr + hb1 * k_blk_bytes, slot, lut, lane, mu1, x1,
+                                               pol);
     gqa_tc_store_f32x8_f16(dst, row, x0, x1, lane);
 }
 

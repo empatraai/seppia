@@ -147,6 +147,7 @@ struct QsaIndexSelect {
     std::size_t scratch_bytes = 0;
     int32_t* selected_blocks = nullptr;
     int32_t* selected_counts = nullptr;
+    bool sort_blocks = false;
 };
 static_assert(std::is_trivially_copyable_v<QsaIndexSelect>);
 static_assert(!std::is_polymorphic_v<QsaIndexSelect>);
@@ -175,6 +176,7 @@ struct GqaDecode {
     int top_blocks = 0;
     int compress_ratio = k_qsa_compress_ratio;
     int budget_tokens = 2048;
+    bool use_l2 = false;
     float scale = 0.0f;
     void* scratch = nullptr;
     std::size_t scratch_bytes = 0;

@@ -476,13 +476,18 @@ __device__ __forceinline__ void stage_tc_split_kv_warp(
     uint16_t* dst, const int* __restrict__ s_tok_w, const void* __restrict__ cache,
     const void* __restrict__ aux_cache, const void* __restrict__ sink,
     const void* __restrict__ win, int kv_heads, int g, int boundary,
-    const uint16_t* __restrict__ lut, int lane) {
+    const uint16_t* __restrict__ lut, int lane, uint64_t pol, int& cached_bi, float (&mu0)[4],
+    float (&mu1)[4]) {
     if constexpr (Tag::k_kind == GqaKvKind::bf16) {
         (void)aux_cache;
         (void)sink;
         (void)win;
         (void)boundary;
         (void)lut;
+        (void)pol;
+        (void)cached_bi;
+        (void)mu0;
+        (void)mu1;
         const auto* const ptr = static_cast<const uint16_t*>(cache);
 #pragma unroll
         for (int row = 0; row < k_tc_tile; ++row) {
@@ -500,6 +505,10 @@ __device__ __forceinline__ void stage_tc_split_kv_warp(
         (void)win;
         (void)boundary;
         (void)lut;
+        (void)pol;
+        (void)cached_bi;
+        (void)mu0;
+        (void)mu1;
         const auto* const ptr = static_cast<const uint8_t*>(cache);
         const int c = lane & 15;
         const int half = lane >> 4;
@@ -515,14 +524,11 @@ __device__ __forceinline__ void stage_tc_split_kv_warp(
             gqa_tc_store_fp8x16_f16(dst, row, c, raw);
         }
     } else {
-        int cached_bi = -1;
-        float mu0[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-        float mu1[4] = {0.0f, 0.0f, 0.0f, 0.0f};
 #pragma unroll 1
         for (int row = 0; row < k_tc_tile; ++row) {
             gqa_tc_load_seal_row<Tag, IsV, 0>(dst, row, cache, aux_cache, sink, win, kv_heads, g,
                                               s_tok_w[row], boundary, lut, lane, cached_bi, mu0,
-                                              mu1);
+                                              mu1, pol);
         }
     }
 }
@@ -613,7 +619,9 @@ gqa_decode_tc_split_kernel(const uint16_t* __restrict__ q, const uint16_t* __res
                            int splits, int64_t pos0_val, const int64_t* __restrict__ pos_dev,
                            const int32_t* __restrict__ selected_blocks, int top_blocks,
                            int compress_ratio, int budget_tokens, float scale_log2e,
-                           float* __restrict__ partials, uint16_t* __restrict__ out) {
+                           float* __restrict__ partials, uint16_t* __restrict__ out,
+                           bool use_l2) {
+    const uint64_t kv_pol = use_l2 ? l2::policy<l2::Evict::first>() : 0;
     using S = GqaTcSplitSmem<Tag::k_is_seal>;
     extern __shared__ __align__(128) char smc[];
 
@@ -805,6 +813,12 @@ gqa_decode_tc_split_kernel(const uint16_t* __restrict__ q, const uint16_t* __res
 
     uint16_t* const s_kv_w = s_kv + warp * k_tc_tile * k_gqa_d;
     int* const s_tok_w = s_tok + warp * k_tc_tile;
+    int k_bi = -1;
+    int v_bi = -1;
+    float k_mu0[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float k_mu1[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float v_mu0[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float v_mu1[4] = {0.0f, 0.0f, 0.0f, 0.0f};
 
     float o[k_gqa_d / 16][4];
 #pragma unroll
@@ -842,7 +856,8 @@ gqa_decode_tc_split_kernel(const uint16_t* __restrict__ q, const uint16_t* __res
         __syncwarp();
 
         stage_tc_split_kv_warp<Tag, false>(s_kv_w, s_tok_w, k_cache, aux_cache, k_sink, k_win,
-                                           kv_heads, g, boundary, s_lut, lane);
+                                           kv_heads, g, boundary, s_lut, lane, kv_pol, k_bi, k_mu0,
+                                           k_mu1);
         if constexpr (Tag::k_kind == GqaKvKind::bf16) cp_async_wait<0>();
         __syncwarp();
 
@@ -852,7 +867,8 @@ gqa_decode_tc_split_kernel(const uint16_t* __restrict__ q, const uint16_t* __res
 
         if constexpr (Tag::k_kind == GqaKvKind::bf16) {
             stage_tc_split_kv_warp<Tag, true>(s_kv_w, s_tok_w, v_cache, aux_cache, v_sink, v_win,
-                                              kv_heads, g, boundary, s_lut, lane);
+                                              kv_heads, g, boundary, s_lut, lane, kv_pol, v_bi,
+                                              v_mu0, v_mu1);
         }
 
         uint32_t pb0 = 0u;
@@ -864,7 +880,8 @@ gqa_decode_tc_split_kernel(const uint16_t* __restrict__ q, const uint16_t* __res
             cp_async_wait<0>();
         } else {
             stage_tc_split_kv_warp<Tag, true>(s_kv_w, s_tok_w, v_cache, aux_cache, v_sink, v_win,
-                                              kv_heads, g, boundary, s_lut, lane);
+                                              kv_heads, g, boundary, s_lut, lane, kv_pol, v_bi,
+                                              v_mu0, v_mu1);
         }
         __syncwarp();
 
@@ -1452,7 +1469,7 @@ void run_gqa_decode(const GqaDecode& args, int splits, bool use_tc_dense_m, bool
             args.k_win, args.v_win, args.shape.q_heads, args.shape.kv_heads, args.m, splits,
             args.pos0, args.pos_dev, args.selected_blocks, args.top_blocks, args.compress_ratio,
             args.budget_tokens, scale_log2e, static_cast<float*>(args.scratch),
-            static_cast<uint16_t*>(args.out));
+            static_cast<uint16_t*>(args.out), args.use_l2);
         CUDA_CHECK(cudaGetLastError());
     } else {
         constexpr std::size_t k_smem = static_cast<std::size_t>(GqaSmem<Tag::k_is_seal>::k_bytes);

@@ -1149,7 +1149,7 @@ nn::Tensor<__nv_bfloat16> Qwen4Runtime::run_qsa_layer(nn::Ctx& c, const LayerWei
         // kernel top-k pipeline and re-read the entire FP8 block pool, which at 128K context
         // meant seven passes over a 4 MiB pool per attention visit and 35 extra launches.
         // One slice for the whole chunk costs the same scores and touches the pool once.
-        constexpr std::size_t k_max_sel_scratch_bytes = std::size_t{192} << 20;
+        constexpr std::size_t k_max_sel_scratch_bytes = std::size_t{32} << 20;
         nn::Tensor<int32_t> sel_blocks{};
         if ((use_sparse || c.is_measuring()) && top_blocks > 0) {
             sel_blocks = c.alloc<int32_t>(tokens, top_blocks);

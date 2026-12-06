@@ -23,6 +23,16 @@ std::string random_hex32() {
     return std::string(buf, 32);
 }
 
+void log_request(const Job& job, const GenerateStats& st) {
+    char fields[256];
+    std::snprintf(fields, sizeof(fields),
+                  "id=%s reuse=%.*s reused=%d prefilled=%d generated=%d prefill_s=%.3f decode_s=%.3f",
+                  job.id.c_str(), static_cast<int>(name_of(st.reuse).size()), name_of(st.reuse).data(),
+                  st.reused_tokens, st.prompt_tokens - st.reused_tokens, st.generated_tokens,
+                  st.prefill_s, st.decode_s);
+    log::emit("request", fields);
+}
+
 }  // namespace
 
 Job::Job(std::vector<int32_t>&& prompt_ids_in, int max_new_tokens_in, Sampling sampling_in,
@@ -95,16 +105,27 @@ Scheduler::Scheduler(Engine& engine, std::vector<int32_t> stop_ids, int max_queu
       stop_list_(std::move(stop_ids)),
       stop_set_(stop_list_.begin(), stop_list_.end()),
       max_queue_(std::max(0, max_queue)),
+      capacity_(std::max(1, engine.slot_capacity())),
+      slots_(static_cast<std::size_t>(std::max(1, engine.slot_capacity()))),
       worker_([this] { worker_loop(); }) {}
 
 Scheduler::~Scheduler() { close(); }
+
+int Scheduler::busy_slots() const {
+    int busy = 0;
+    for (const Slot& slot : slots_) {
+        if (slot.job) ++busy;
+    }
+    return busy;
+}
 
 bool Scheduler::submit(std::shared_ptr<Job> job) {
     if (!job) return false;
     {
         std::lock_guard lock(mu_);
-        const int in_flight = static_cast<int>(waiting_.size()) + (active_ != nullptr ? 1 : 0);
-        if (closed_ || in_flight >= 1 + max_queue_) return false;
+        const int busy = capacity_ > 1 ? busy_slots() : (active_ != nullptr ? 1 : 0);
+        const int in_flight = static_cast<int>(waiting_.size()) + busy;
+        if (closed_ || in_flight >= capacity_ + max_queue_) return false;
         waiting_.push_back(std::move(job));
     }
     cv_.notify_all();
@@ -128,30 +149,61 @@ void Scheduler::withdraw(const std::shared_ptr<Job>& job) {
 
 SchedulerStats Scheduler::stats() const {
     std::lock_guard lock(mu_);
+    const int busy = capacity_ > 1 ? busy_slots() : (active_ != nullptr ? 1 : 0);
     return SchedulerStats{
         static_cast<int>(waiting_.size()),
-        active_ != nullptr,
+        busy > 0,
         max_queue_,
+        busy,
+        capacity_,
     };
+}
+
+void Scheduler::fail_waiting(const char* reason) {
+    for (auto& job : waiting_) {
+        job->cancel();
+        job->fail(reason);
+        job->finish();
+    }
+    waiting_.clear();
+}
+
+void Scheduler::release_slot(Slot& slot, const char* reason) {
+    if (slot.job) {
+        if (reason != nullptr) slot.job->fail(reason);
+        slot.job->finish();
+        slot.job.reset();
+    }
+    slot.emitted = 0;
+    slot.started = false;
 }
 
 void Scheduler::close() {
     {
         std::lock_guard lock(mu_);
         closed_ = true;
-        for (auto& job : waiting_) {
-            job->cancel();
-            job->fail("server shutting down");
-            job->finish();
+        fail_waiting("server shutting down");
+        if (capacity_ > 1) {
+            for (Slot& slot : slots_) {
+                if (slot.job) slot.job->cancel();
+            }
+        } else if (active_) {
+            active_->cancel();
         }
-        waiting_.clear();
-        if (active_) active_->cancel();
     }
     cv_.notify_all();
     if (worker_.joinable()) worker_.join();
 }
 
 void Scheduler::worker_loop() {
+    if (capacity_ > 1) {
+        worker_loop_slots();
+        return;
+    }
+    worker_loop_serial();
+}
+
+void Scheduler::worker_loop_serial() {
     for (;;) {
         std::shared_ptr<Job> job;
         {
@@ -168,6 +220,119 @@ void Scheduler::worker_loop() {
             std::lock_guard lock(mu_);
             active_.reset();
         }
+    }
+}
+
+void Scheduler::worker_loop_slots() {
+    std::size_t cursor = 0;
+    for (;;) {
+        bool did_work = false;
+        {
+            std::unique_lock lock(mu_);
+            if (closed_) {
+                for (Slot& slot : slots_) {
+                    if (slot.job) {
+                        slot.job->cancel();
+                        release_slot(slot, "server shutting down");
+                    }
+                }
+                return;
+            }
+            for (Slot& slot : slots_) {
+                if (slot.job || waiting_.empty()) continue;
+                slot.job = std::move(waiting_.front());
+                waiting_.pop_front();
+                slot.emitted = 0;
+                slot.started = false;
+            }
+            did_work = busy_slots() > 0;
+        }
+
+        for (int step = 0; step < capacity_; ++step) {
+            const int index = static_cast<int>((cursor + static_cast<std::size_t>(step)) %
+                                               static_cast<std::size_t>(capacity_));
+            if (step_slot(index)) did_work = true;
+        }
+        cursor = (cursor + 1) % static_cast<std::size_t>(capacity_);
+
+        if (!did_work) {
+            std::unique_lock lock(mu_);
+            cv_.wait(lock, [&] { return closed_ || !waiting_.empty(); });
+        }
+    }
+}
+
+bool Scheduler::step_slot(int index) {
+    std::shared_ptr<Job> job;
+    int emitted = 0;
+    bool started = false;
+    {
+        std::lock_guard lock(mu_);
+        const Slot& slot = slots_[static_cast<std::size_t>(index)];
+        job = slot.job;
+        emitted = slot.emitted;
+        started = slot.started;
+    }
+    if (!job) return false;
+
+    if (job->is_cancelled()) {
+        engine_.slot_release(index);
+        std::lock_guard lock(mu_);
+        release_slot(slots_[static_cast<std::size_t>(index)],
+                     closed_ ? "server shutting down" : nullptr);
+        return true;
+    }
+
+    try {
+        if (!started) {
+            engine_.slot_begin(index, Prompt{job->prompt_ids, job->images}, job->max_new_tokens,
+                               job->sampling, stop_list_, job->cancel_token());
+            std::lock_guard lock(mu_);
+            slots_[static_cast<std::size_t>(index)].started = true;
+        }
+        const SlotTick tick = engine_.slot_step(index);
+
+        std::vector<int32_t> emit;
+        emit.reserve(tick.tokens.size());
+        bool finish = tick.done;
+        for (int32_t tok : tick.tokens) {
+            if (emitted + static_cast<int>(emit.size()) >= job->max_new_tokens) {
+                finish = true;
+                break;
+            }
+            emit.push_back(tok);
+            if (stop_set_.contains(tok)) {
+                finish = true;
+                break;
+            }
+        }
+        const int produced = static_cast<int>(emit.size());
+        job->push(emit);
+        {
+            std::lock_guard lock(mu_);
+            slots_[static_cast<std::size_t>(index)].emitted += produced;
+        }
+        if (!finish) return true;
+
+        job->record_stats(tick.stats);
+        log_request(*job, tick.stats);
+        engine_.slot_release(index);
+        std::lock_guard lock(mu_);
+        release_slot(slots_[static_cast<std::size_t>(index)], nullptr);
+        return true;
+    } catch (const std::exception& e) {
+        const std::string message = std::string("generation failed: ") + e.what();
+        log::error(message);
+        engine_.slot_release(index);
+        std::lock_guard lock(mu_);
+        release_slot(slots_[static_cast<std::size_t>(index)], message.c_str());
+        return true;
+    } catch (...) {
+        log::error("generation failed: unknown exception");
+        engine_.slot_release(index);
+        std::lock_guard lock(mu_);
+        release_slot(slots_[static_cast<std::size_t>(index)], "generation failed: unknown exception");
+        return true;
     }
 }
 
@@ -201,14 +366,7 @@ void Scheduler::run_job(Job& job) {
         const GenerateStats st = engine_.generate(
             prompt, job.max_new_tokens, job.sampling, stop_list_, on_tokens, job.cancel_token());
         job.record_stats(st);
-        char fields[256];
-        std::snprintf(fields, sizeof(fields),
-                      "id=%s reuse=%.*s reused=%d prefilled=%d generated=%d prefill_s=%.3f decode_s=%.3f",
-                      job.id.c_str(),
-                      static_cast<int>(name_of(st.reuse).size()), name_of(st.reuse).data(),
-                      st.reused_tokens, st.prompt_tokens - st.reused_tokens, st.generated_tokens,
-                      st.prefill_s, st.decode_s);
-        log::emit("request", fields);
+        log_request(job, st);
     } catch (const std::exception& e) {
         log::error(std::string("generation failed: ") + e.what());
         job.fail(std::string("generation failed: ") + e.what());

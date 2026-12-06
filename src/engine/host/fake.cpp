@@ -37,8 +37,164 @@ LiveStats populate_default_stats(const FakeConfig& cfg) {
 }  // namespace
 
 FakeEngine::FakeEngine(FakeConfig config)
-    : config_(std::move(config)), stats_(populate_default_stats(config_)) {
+    : config_(std::move(config)),
+      stats_(populate_default_stats(config_)),
+      slot_states_(static_cast<std::size_t>(std::max(1, config_.slots))) {
     if (config_.chunk_tokens <= 0) config_.chunk_tokens = 1;
+}
+
+FakeEngine::SlotState& FakeEngine::slot_state(int slot) {
+    return slot_states_[static_cast<std::size_t>(slot)];
+}
+
+void FakeEngine::slot_begin(int slot, const Prompt& prompt, int max_new_tokens,
+                            const Sampling& sampling, std::span<const int32_t> stop_ids,
+                            CancelToken cancel) {
+    if (slot < 0 || slot >= slot_capacity()) throw std::out_of_range("fake: bad slot");
+    if (!config_.has_vision && !prompt.images.empty()) {
+        throw std::invalid_argument("vision is disabled on this engine");
+    }
+    const int prompt_tokens = static_cast<int>(prompt.ids.size());
+    if (prompt_tokens >= config_.max_ctx_tokens) {
+        throw std::invalid_argument("prompt exceeds max_ctx_tokens");
+    }
+
+    int image_tokens = 0;
+    for (const PromptImage& img : prompt.images) image_tokens += image_tile_tokens(img);
+
+    SlotState& st = slot_state(slot);
+    st = SlotState{};
+    st.prompt_tokens = prompt_tokens;
+    st.requested = std::max(0, max_new_tokens);
+    st.stops = std::unordered_set<int32_t>(stop_ids.begin(), stop_ids.end());
+    st.cancel = cancel;
+    st.t0 = std::chrono::steady_clock::now();
+    st.active = true;
+
+    if (!sampling.forced.empty()) {
+        st.output.assign(sampling.forced.begin(), sampling.forced.end());
+    } else if (config_.responder) {
+        st.output = config_.responder(prompt);
+    } else {
+        st.output = config_.default_tokens;
+    }
+
+    const int room = std::max(0, config_.max_ctx_tokens - prompt_tokens);
+    st.cap = std::min({static_cast<int>(st.output.size()), st.requested, room});
+
+    {
+        std::lock_guard lock(mu_);
+        st.call_idx = calls_.size();
+        calls_.push_back(Call{
+            std::vector<int32_t>(prompt.ids.begin(), prompt.ids.end()),
+            max_new_tokens,
+            sampling,
+            static_cast<int>(prompt.images.size()),
+            image_tokens,
+        });
+        if (!last_seq_.empty() && last_seq_.size() < prompt.ids.size() &&
+            std::equal(last_seq_.begin(), last_seq_.end(), prompt.ids.begin())) {
+            st.reused = static_cast<int>(last_seq_.size());
+            st.reuse = ReuseMode::extend;
+        }
+    }
+    st.t_prefill_end = std::chrono::steady_clock::now();
+    if (config_.on_start) config_.on_start();
+}
+
+SlotTick FakeEngine::slot_step(int slot) {
+    SlotState& st = slot_state(slot);
+    SlotTick tick{};
+    if (!st.active) {
+        tick.done = true;
+        tick.stats.finish = FinishReason::cancelled;
+        return tick;
+    }
+    if (st.done) {
+        tick.done = true;
+        tick.stats = stats_.last_request;
+        return tick;
+    }
+    if (st.cancel.is_requested()) {
+        st.cancelled = true;
+        st.finish = FinishReason::cancelled;
+    } else if (!sleep_cancellable(config_.token_delay_s, st.cancel)) {
+        st.cancelled = true;
+        st.finish = FinishReason::cancelled;
+    } else if (st.pos < static_cast<std::size_t>(st.cap)) {
+        const int i = static_cast<int>(st.pos);
+        const int end = std::min(st.cap, i + config_.chunk_tokens);
+        int emit_end = end;
+        bool hit_stop = false;
+        for (int k = i; k < end; ++k) {
+            if (st.stops.contains(st.output[static_cast<std::size_t>(k)])) {
+                emit_end = k + 1;
+                hit_stop = true;
+                break;
+            }
+        }
+        const int count = emit_end - i;
+        if (st.yielded == 0) {
+            st.ttft_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - st.t0).count();
+        }
+        st.emitted.insert(st.emitted.end(), st.output.begin() + i, st.output.begin() + emit_end);
+        st.yielded += count;
+        st.pos = static_cast<std::size_t>(emit_end);
+        {
+            std::lock_guard lock(mu_);
+            calls_[st.call_idx].yielded_tokens = st.yielded;
+        }
+        if (hit_stop) {
+            st.finish = FinishReason::stop;
+            st.done = true;
+        } else if (st.pos >= static_cast<std::size_t>(st.cap)) {
+            st.done = true;
+            const int room = std::max(0, config_.max_ctx_tokens - st.prompt_tokens);
+            if (st.cap == room && room < st.requested && room < static_cast<int>(st.output.size())) {
+                st.finish = FinishReason::ctx_limit;
+            } else {
+                st.finish = FinishReason::length;
+            }
+        }
+        tick.tokens = std::span<const int32_t>(st.output.data() + i, static_cast<std::size_t>(count));
+    } else {
+        st.done = true;
+        st.finish = FinishReason::length;
+    }
+
+    if (st.done) {
+        GenerateStats stats{};
+        stats.prompt_tokens = st.prompt_tokens;
+        stats.reused_tokens = st.reused;
+        stats.generated_tokens = st.yielded;
+        stats.reuse = st.reuse;
+        stats.finish = st.finish;
+        stats.prefill_s = std::chrono::duration<double>(st.t_prefill_end - st.t0).count();
+        stats.decode_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - st.t_prefill_end).count();
+        stats.ttft_s = st.ttft_s > 0.0 ? st.ttft_s : stats.prefill_s;
+        st.last_stats = stats;
+        tick.done = true;
+        tick.stats = stats;
+        std::lock_guard lock(mu_);
+        calls_[st.call_idx].finish = st.finish;
+        calls_[st.call_idx].cancelled = st.cancelled;
+        calls_[st.call_idx].done = true;
+        last_seq_.assign(st.output.begin(), st.output.end());
+        stats_.used_ctx_tokens = static_cast<int>(last_seq_.size());
+        stats_.last_request = stats;
+    }
+    return tick;
+}
+
+void FakeEngine::slot_release(int slot) noexcept {
+    if (slot < 0 || slot >= slot_capacity()) return;
+    SlotState& st = slot_state(slot);
+    if (st.active && !st.done) {
+        st.cancelled = true;
+        std::lock_guard lock(mu_);
+        calls_[st.call_idx].cancelled = true;
+    }
+    st.active = false;
 }
 
 LiveStats FakeEngine::live_stats() const {

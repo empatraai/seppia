@@ -1,0 +1,100 @@
+# Serving Concurrency: Hosted Multi-User Deployments
+
+Measured on `RTX 4090 (sm_89)`, Qwen4-35B-A3B `UD-IQ4_XS`, `kv=seal2`, DFlash2 drafter,
+`--ctx 1048576`, `SEPPIA_INDEXER_BUDGET=1024`, driver 621.47 / CUDA 13.5, 2026-12-06.
+
+## 1. Baseline: what a request costs today
+
+| Scenario | Result |
+|---|---|
+| 1 request, 400 generated tokens | `288 tok/s`, 1.40 s wall |
+| 4 requests in parallel | `289 tok/s` aggregate, 2.27 s wall |
+| TTFT per client (4 parallel) | 0.04 / 0.23 / 0.50 / 1.98 s |
+| 60k-token prompt + trivial request 0.7 s later | trivial TTFT `6.95 s` |
+
+Four concurrent clients receive exactly the single-client throughput and each additional
+request only adds queue latency. There is no concurrency in the engine, by construction:
+
+- `src/engine/host/scheduler.cpp` keeps one `active_` job and runs it to completion.
+- `src/engine/cuda/live.cpp` owns one `Session`, one drafter and one KV state.
+- `include/seppia/engine.h` `Engine::generate()` is blocking for the whole request.
+- `src/kernels/attn/attn.h` `Decode` carries a single `k_cache`/`v_cache` and a base `pos`;
+  `src/kernels/attn/decode_seal.cuh` derives the block count from that one `p0`, so all `m`
+  rows must share a prefix and consecutive positions (the speculative-verify shape).
+
+The row dimension itself is already there: `k_max_decode_m = 8` (`src/kernels/attn/attn.h:14`),
+instantiated for `M = 1..8` in the sealed decode path.
+
+## 2. Memory: concurrency is free in KV, not in weights
+
+Measured `kv.bytes = 3 229 614 080` for `1 048 576` tokens → **3.08 KiB/token** (`seal2`),
+weights ≈ 22 GiB, total VRAM 23.5 GiB of 24 GiB.
+
+KV is a fixed budget shared by slots, so the choice is depth versus width, not size:
+
+| Slots | Context per slot | KV total |
+|---|---|---|
+| 1 | 1M | 3.0 GB |
+| 2 | 512k | 3.0 GB |
+| 4 | 256k | 3.0 GB |
+| 8 | 128k | 3.0 GB |
+
+Recommended for hosted API traffic: **4 slots × 256k** — same VRAM as today, four users in
+flight, and 256k per user is far above realistic agent/chat working sets.
+
+## 3. Slot engine contract
+
+`include/seppia/engine.h` gained a step interface so the scheduler can interleave sequences:
+
+```cpp
+virtual int slot_capacity() const noexcept { return 1; }
+virtual void slot_begin(int slot, const Prompt&, int max_new_tokens, const Sampling&,
+                        std::span<const int32_t> stop_ids, CancelToken);
+virtual SlotTick slot_step(int slot);
+virtual void slot_release(int slot) noexcept;
+```
+
+`SlotTick` returns the tokens produced by one step (one token, or a whole accepted
+speculative round) plus `done` and the final `GenerateStats`. Prefill chunks are steps too,
+which is what removes head-of-line blocking: a 60k prompt no longer freezes other slots for
+seven seconds.
+
+`Scheduler` (`src/engine/host/scheduler.cpp`):
+
+- `slot_capacity() == 1` → the original serial loop, unchanged.
+- otherwise a round-robin loop: admit from the wait queue into free slots, then one step per
+  busy slot per pass, so every active request advances every pass.
+- admission bound is `capacity + max_queue` in flight; otherwise `submit()` returns false and
+  the HTTP layer answers `503 server busy`.
+- cancellation is observed at the next step; `close()` fails running and waiting jobs with
+  `server shutting down`.
+- `SchedulerStats` now reports `active` and `capacity`, exposed as `queue.active` /
+  `queue.capacity` in `/health` and `/v1/stats`.
+
+`FakeEngine` implements the same contract (`FakeConfig::slots`) so the scheduling policy is
+covered by `tests/cpu/engine_scheduler.cpp` without a GPU: interleaving, bounded admission,
+single-slot cancellation while another slot keeps running, and shutdown.
+
+## 4. Next stage: batched decode (continuous batching)
+
+Serialized slots fix latency fairness but not throughput. Aggregate decode throughput is
+bounded by the active weight bytes read per step (~1.7 GB for 3B active parameters at 4-bit,
+`docs/ceilings.md` read roofline 959.6 GB/s), which is **independent of the number of rows**.
+At the current 288 tok/s the GPU streams ~490 GB/s, so one step already pays for eight rows:
+
+- batch 8 at a 4–7 ms step → **1100–2000 tok/s aggregate**, `3–5x` today's ceiling.
+
+Requirements, in order of risk:
+
+1. Per-row RoPE positions. `set_inputs()` (`src/models/qwen4/qwen4_spec.cpp`) writes one base
+   position (`host_pos_pinned[0..1]`); decode kernels read `pos_dev + 1`. Needs `m` positions.
+2. Per-row KV window. Every decode variant (`decode_seal`, `decode_lb`, `decode_m1`,
+   `decode_tc`) loops over blocks from a shared `p0` and stages them once for all rows. For
+   independent sequences each row needs its own `[lo, hi)` block range; rows no longer share
+   staged tiles, so the loop moves inside the row dimension.
+3. Batched sampling and stop handling, one graph per `(slot-set, m)`.
+4. Optionally paged KV (block tables) so slots stop reserving `max_ctx` and prefixes can be
+   shared between users (RadixAttention-style).
+
+Stages 1–3 keep the current contiguous per-slot arena; stage 4 changes KV addressing but is
+what makes 8+ slots cheap at long context.

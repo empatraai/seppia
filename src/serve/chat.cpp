@@ -276,6 +276,8 @@ Json ChatService::health_json() const {
         {"waiting", st.waiting},
         {"running", st.running},
         {"max_queue", st.max_queue},
+        {"active", st.active},
+        {"capacity", st.capacity},
     };
 }
 

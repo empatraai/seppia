@@ -17,6 +17,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -148,6 +149,12 @@ struct Options {
     edit::Settings edit{};
 };
 
+struct SlotTick {
+    std::span<const int32_t> tokens{};
+    bool done = false;
+    GenerateStats stats{};
+};
+
 class Engine {
   public:
     virtual ~Engine() = default;
@@ -164,6 +171,13 @@ class Engine {
         const std::function<bool(std::span<const int32_t>)>& on_tokens,
         CancelToken cancel = {}) = 0;
 
+    virtual int slot_capacity() const noexcept { return 1; }
+    virtual void slot_begin(int slot, const Prompt& prompt, int max_new_tokens,
+                            const Sampling& sampling, std::span<const int32_t> stop_ids,
+                            CancelToken cancel);
+    virtual SlotTick slot_step(int slot);
+    virtual void slot_release(int) noexcept {}
+
     virtual WarmStats warm_prefix(std::span<const int32_t> prefix) {
         const GenerateStats g = generate(Prompt{prefix, {}}, 0, Sampling{}, {}, {});
         WarmStats out;
@@ -175,6 +189,17 @@ class Engine {
         return out;
     }
 };
+
+inline void Engine::slot_begin(int slot, const Prompt&, int, const Sampling&, std::span<const int32_t>,
+                               CancelToken) {
+    throw std::logic_error("Engine::slot_begin: slot " + std::to_string(slot) +
+                           " requested but the engine exposes only one slot");
+}
+
+inline SlotTick Engine::slot_step(int slot) {
+    throw std::logic_error("Engine::slot_step: slot " + std::to_string(slot) +
+                           " requested but the engine exposes only one slot");
+}
 
 std::unique_ptr<Engine> open_engine(const Options& options);
 std::optional<std::filesystem::path> find_dflash2(const std::filesystem::path& model_path);

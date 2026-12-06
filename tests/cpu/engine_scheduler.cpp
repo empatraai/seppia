@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -162,6 +163,120 @@ void test_close_fails_waiting_jobs() {
     SEPPIA_TEST_CHECK(err->find("shutting down") != std::string::npos);
 }
 
+
+void test_slots_interleave() {
+    FakeConfig cfg;
+    cfg.slots = 2;
+    cfg.token_delay_s = 0.02;
+    cfg.default_tokens.assign(6, 5);
+    FakeEngine engine(std::move(cfg));
+    Scheduler sched(engine, {}, 2);
+    SEPPIA_TEST_EQ(sched.stats().capacity, 2);
+
+    auto j1 = std::make_shared<Job>(std::vector<int32_t>{1}, 16, Sampling{});
+    auto j2 = std::make_shared<Job>(std::vector<int32_t>{2}, 16, Sampling{});
+    SEPPIA_TEST_CHECK(sched.submit(j1));
+    SEPPIA_TEST_CHECK(sched.submit(j2));
+
+    int t1 = 0;
+    int t2 = 0;
+    bool ended1 = false;
+    bool second_started_before_first_end = false;
+    for (int i = 0; i < 2000 && !(ended1 && t2 >= 6); ++i) {
+        const JobBatch b1 = j1->take(std::chrono::milliseconds(1));
+        t1 += static_cast<int>(b1.tokens.size());
+        if (b1.end) ended1 = true;
+        const JobBatch b2 = j2->take(std::chrono::milliseconds(1));
+        if (!b2.tokens.empty() && t2 == 0 && !ended1) second_started_before_first_end = true;
+        t2 += static_cast<int>(b2.tokens.size());
+    }
+    SEPPIA_TEST_CHECK(second_started_before_first_end);
+    SEPPIA_TEST_EQ(t1, 6);
+    SEPPIA_TEST_EQ(t2, 6);
+    SEPPIA_TEST_EQ(sched.stats().active, 0);
+}
+
+void test_slots_bounded_queue() {
+    FakeConfig cfg;
+    cfg.slots = 2;
+    cfg.token_delay_s = 0.02;
+    cfg.default_tokens.assign(40, 7);
+    FakeEngine engine(std::move(cfg));
+    Scheduler sched(engine, {}, 1);
+
+    auto a = std::make_shared<Job>(std::vector<int32_t>{1}, 40, Sampling{});
+    auto b = std::make_shared<Job>(std::vector<int32_t>{2}, 40, Sampling{});
+    SEPPIA_TEST_CHECK(sched.submit(a));
+    SEPPIA_TEST_CHECK(sched.submit(b));
+
+    for (int i = 0; i < 200 && sched.stats().active < 2; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    SEPPIA_TEST_EQ(sched.stats().active, 2);
+
+    auto c = std::make_shared<Job>(std::vector<int32_t>{3}, 40, Sampling{});
+    auto d = std::make_shared<Job>(std::vector<int32_t>{4}, 40, Sampling{});
+    SEPPIA_TEST_CHECK(sched.submit(c));
+    SEPPIA_TEST_CHECK(!sched.submit(d));
+
+    sched.withdraw(a);
+    sched.withdraw(b);
+    sched.withdraw(c);
+    (void)drain_job(*a);
+    (void)drain_job(*b);
+    (void)drain_job(*c);
+}
+
+void test_slots_cancel_one_keeps_other() {
+    FakeConfig cfg;
+    cfg.slots = 2;
+    cfg.token_delay_s = 0.005;
+    cfg.default_tokens.assign(20, 9);
+    FakeEngine engine(std::move(cfg));
+    Scheduler sched(engine, {}, 1);
+
+    auto doomed = std::make_shared<Job>(std::vector<int32_t>{1}, 20, Sampling{});
+    auto keeper = std::make_shared<Job>(std::vector<int32_t>{2}, 20, Sampling{});
+    SEPPIA_TEST_CHECK(sched.submit(doomed));
+    SEPPIA_TEST_CHECK(sched.submit(keeper));
+
+    for (int i = 0; i < 200; ++i) {
+        const JobBatch b = doomed->take(std::chrono::milliseconds(1));
+        if (!b.tokens.empty()) break;
+    }
+    sched.withdraw(doomed);
+
+    const auto doomed_tokens = drain_job(*doomed);
+    const auto keeper_tokens = drain_job(*keeper);
+    SEPPIA_TEST_CHECK(doomed_tokens.size() < std::size_t{20});
+    SEPPIA_TEST_EQ(keeper_tokens.size(), std::size_t{20});
+}
+
+void test_slots_close_fails_running() {
+    FakeConfig cfg;
+    cfg.slots = 2;
+    cfg.token_delay_s = 0.01;
+    cfg.default_tokens.assign(100, 3);
+    FakeEngine engine(std::move(cfg));
+    Scheduler sched(engine, {}, 1);
+
+    auto a = std::make_shared<Job>(std::vector<int32_t>{1}, 100, Sampling{});
+    auto b = std::make_shared<Job>(std::vector<int32_t>{2}, 100, Sampling{});
+    SEPPIA_TEST_CHECK(sched.submit(a));
+    SEPPIA_TEST_CHECK(sched.submit(b));
+    for (int i = 0; i < 200 && sched.stats().active < 2; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    sched.close();
+
+    std::optional<std::string> err_a;
+    std::optional<std::string> err_b;
+    (void)drain_job(*a, &err_a);
+    (void)drain_job(*b, &err_b);
+    SEPPIA_TEST_CHECK(err_a.has_value() && err_a->find("shutting down") != std::string::npos);
+    SEPPIA_TEST_CHECK(err_b.has_value() && err_b->find("shutting down") != std::string::npos);
+}
+
 }  // namespace
 
 int main() {
@@ -170,5 +285,9 @@ int main() {
         test_fifo_and_bounded_queue();
         test_mid_run_cancel_token();
         test_close_fails_waiting_jobs();
+        test_slots_interleave();
+        test_slots_bounded_queue();
+        test_slots_cancel_one_keeps_other();
+        test_slots_close_fails_running();
     });
 }

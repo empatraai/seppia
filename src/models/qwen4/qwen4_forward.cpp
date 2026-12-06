@@ -85,6 +85,7 @@ void loop_phase_prof_report() {
             prof.hits[k][p] = 0;
         }
     }
+    std::fflush(stdout);
 }
 
 }  // namespace

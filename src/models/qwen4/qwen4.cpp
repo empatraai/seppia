@@ -497,6 +497,53 @@ void Qwen4Runtime::load_loop_adapter() {
     loop_visits_ = loop_visits(*adapter, model_.num_layers);
     SEPPIA_CHECK(!loop_visits_.empty(), "qwen4: empty loop visit plan");
     loop_ = std::move(adapter);
+
+    if (!loop_.has_value()) return;
+    const int stream_dim = loop_->stream_dim();
+    loop_rows_ = std::max(k_max_decode_m, prefill_chunk_cap());
+    const std::size_t rows = static_cast<std::size_t>(loop_rows_);
+    const std::size_t stream = static_cast<std::size_t>(stream_dim);
+    ArenaPack loop_pack;
+    const std::size_t anchor_off = loop_pack.add("loop_anchor", rows * stream * sizeof(__nv_bfloat16), k_align);
+    const std::size_t prev_off = loop_pack.add("loop_prev", rows * stream * sizeof(__nv_bfloat16), k_align);
+    const std::size_t scratch_off = loop_pack.add("loop_scratch", rows * stream * sizeof(float), k_align);
+    state_->loop_arena.resize(loop_pack.finish());
+    state_->loop_anchor = reinterpret_cast<__nv_bfloat16*>(state_->loop_arena.at(anchor_off));
+    state_->loop_prev = reinterpret_cast<__nv_bfloat16*>(state_->loop_arena.at(prev_off));
+    state_->loop_scratch = reinterpret_cast<float*>(state_->loop_arena.at(scratch_off));
+    SEPPIA_CHECK(state_->loop_anchor != nullptr && state_->loop_prev != nullptr &&
+                     state_->loop_scratch != nullptr && loop_rows_ > 0,
+                 "qwen4: loop buffers were not allocated");
+
+    const auto upload = [this](const std::vector<float>& host) {
+        cuda::DeviceBuffer buffer(host.size() * sizeof(float));
+        if (!host.empty()) buffer.copy_from_host_async(host.data(), buffer.bytes(), stream_.get());
+        return buffer;
+    };
+    const auto upload_bf16 = [this](const std::vector<uint16_t>& host) {
+        cuda::DeviceBuffer buffer(host.size() * sizeof(uint16_t));
+        if (!host.empty()) buffer.copy_from_host_async(host.data(), buffer.bytes(), stream_.get());
+        return buffer;
+    };
+    loop_entry_a_ = upload_bf16(loop_->entry_a);
+    loop_entry_b_ = upload_bf16(loop_->entry_b);
+    loop_entry_norm_a_ = upload(loop_->entry_norm_a);
+    loop_entry_norm_s_ = upload(loop_->entry_norm_s);
+    loop_entry_gs_ = upload(loop_->entry_gs);
+    loop_entry_gm_ = upload(loop_->entry_gm);
+    loop_mixers_.clear();
+    for (const LoopMixer& mixer : loop_->mixers) {
+        DeviceMixer entry;
+        entry.layer = mixer.layer;
+        entry.norm = upload(mixer.norm);
+        entry.a = upload_bf16(mixer.mix_a);
+        entry.b = upload_bf16(mixer.mix_b);
+        entry.gamma = upload(mixer.gamma);
+        entry.dkappa = upload(mixer.dkappa);
+        loop_mixers_.push_back(std::move(entry));
+    }
+    cuda::sync_download(stream_.get());
+}
 }
 
 void Qwen4Runtime::loop_before(nn::Ctx& c, const LoopVisit& visit, int rows,
@@ -608,52 +655,7 @@ void Qwen4Runtime::allocate_scratch() {
     }
     state_->prefill_scratch.resize(std::max(mp.total_bytes(), std::size_t{4096}));
 
-    if (!loop_.has_value()) return;
-    const int stream_dim = loop_->stream_dim();
-    loop_rows_ = std::max(k_max_decode_m, prefill_chunk_cap());
-    const std::size_t rows = static_cast<std::size_t>(loop_rows_);
-    const std::size_t stream = static_cast<std::size_t>(stream_dim);
-    ArenaPack loop_pack;
-    const std::size_t anchor_off = loop_pack.add("loop_anchor", rows * stream * sizeof(__nv_bfloat16), k_align);
-    const std::size_t prev_off = loop_pack.add("loop_prev", rows * stream * sizeof(__nv_bfloat16), k_align);
-    const std::size_t scratch_off = loop_pack.add("loop_scratch", rows * stream * sizeof(float), k_align);
-    state_->loop_arena.resize(loop_pack.finish());
-    state_->loop_anchor = reinterpret_cast<__nv_bfloat16*>(state_->loop_arena.at(anchor_off));
-    state_->loop_prev = reinterpret_cast<__nv_bfloat16*>(state_->loop_arena.at(prev_off));
-    state_->loop_scratch = reinterpret_cast<float*>(state_->loop_arena.at(scratch_off));
-    SEPPIA_CHECK(state_->loop_anchor != nullptr && state_->loop_prev != nullptr &&
-                     state_->loop_scratch != nullptr && loop_rows_ > 0,
-                 "qwen4: loop buffers were not allocated");
 
-    const auto upload = [this](const std::vector<float>& host) {
-        cuda::DeviceBuffer buffer(host.size() * sizeof(float));
-        if (!host.empty()) buffer.copy_from_host_async(host.data(), buffer.bytes(), stream_.get());
-        return buffer;
-    };
-    const auto upload_bf16 = [this](const std::vector<uint16_t>& host) {
-        cuda::DeviceBuffer buffer(host.size() * sizeof(uint16_t));
-        if (!host.empty()) buffer.copy_from_host_async(host.data(), buffer.bytes(), stream_.get());
-        return buffer;
-    };
-    loop_entry_a_ = upload_bf16(loop_->entry_a);
-    loop_entry_b_ = upload_bf16(loop_->entry_b);
-    loop_entry_norm_a_ = upload(loop_->entry_norm_a);
-    loop_entry_norm_s_ = upload(loop_->entry_norm_s);
-    loop_entry_gs_ = upload(loop_->entry_gs);
-    loop_entry_gm_ = upload(loop_->entry_gm);
-    loop_mixers_.clear();
-    for (const LoopMixer& mixer : loop_->mixers) {
-        DeviceMixer entry;
-        entry.layer = mixer.layer;
-        entry.norm = upload(mixer.norm);
-        entry.a = upload_bf16(mixer.mix_a);
-        entry.b = upload_bf16(mixer.mix_b);
-        entry.gamma = upload(mixer.gamma);
-        entry.dkappa = upload(mixer.dkappa);
-        loop_mixers_.push_back(std::move(entry));
-    }
-    cuda::sync_download(stream_.get());
-}
 
 void Qwen4Runtime::finalize_ctx_and_graphs(int fitted_ctx_tokens) {
     graphs_.clear();

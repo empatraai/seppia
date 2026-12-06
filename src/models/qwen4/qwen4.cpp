@@ -507,10 +507,14 @@ void Qwen4Runtime::load_loop_adapter() {
     const std::size_t anchor_off = loop_pack.add("loop_anchor", rows * stream * sizeof(__nv_bfloat16), k_align);
     const std::size_t prev_off = loop_pack.add("loop_prev", rows * stream * sizeof(__nv_bfloat16), k_align);
     const std::size_t scratch_off = loop_pack.add("loop_scratch", rows * stream * sizeof(float), k_align);
+    const std::size_t mid_off = loop_pack.add("loop_mid", rows * static_cast<std::size_t>(loop_->rank) * sizeof(float), k_align);
+    const std::size_t rms_off = loop_pack.add("loop_rms", rows * 3 * static_cast<std::size_t>(loop_->hc_count) * sizeof(float), k_align);
     state_->loop_arena.resize(loop_pack.finish());
     state_->loop_anchor = reinterpret_cast<__nv_bfloat16*>(state_->loop_arena.at(anchor_off));
     state_->loop_prev = reinterpret_cast<__nv_bfloat16*>(state_->loop_arena.at(prev_off));
     state_->loop_scratch = reinterpret_cast<float*>(state_->loop_arena.at(scratch_off));
+    state_->loop_mid = reinterpret_cast<float*>(state_->loop_arena.at(mid_off));
+    state_->loop_rms = reinterpret_cast<float*>(state_->loop_arena.at(rms_off));
     SEPPIA_CHECK(state_->loop_anchor != nullptr && state_->loop_prev != nullptr &&
                      state_->loop_scratch != nullptr && loop_rows_ > 0,
                  "qwen4: loop buffers were not allocated");
@@ -571,6 +575,8 @@ void Qwen4Runtime::loop_before(nn::Ctx& c, const LoopVisit& visit, int rows,
         args.gm = static_cast<const float*>(loop_entry_gm_.data()) +
                   static_cast<std::ptrdiff_t>(pass) * stream_dim;
         args.scratch = state_->loop_scratch;
+        args.mid = state_->loop_mid;
+        args.rms = state_->loop_rms;
         args.rows = rows;
         args.hc = loop_->hc_count;
         args.hidden = loop_->hidden;
@@ -596,6 +602,8 @@ void Qwen4Runtime::loop_before(nn::Ctx& c, const LoopVisit& visit, int rows,
         args.dkappa = static_cast<const float*>(mixer->dkappa.data()) +
                       static_cast<std::ptrdiff_t>(pass) * stream_dim;
         args.scratch = state_->loop_scratch;
+        args.mid = state_->loop_mid;
+        args.rms = state_->loop_rms;
         args.rows = rows;
         args.hc = loop_->hc_count;
         args.hidden = loop_->hidden;

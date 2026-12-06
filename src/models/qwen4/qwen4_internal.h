@@ -220,6 +220,8 @@ struct State {
     __nv_bfloat16* loop_anchor = nullptr;
     __nv_bfloat16* loop_prev = nullptr;
     float* loop_scratch = nullptr;
+    float* loop_mid = nullptr;
+    float* loop_rms = nullptr;
 
     cuda::Arena decode_scratch;
     cuda::Arena prefill_scratch;

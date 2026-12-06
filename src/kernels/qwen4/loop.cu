@@ -10,184 +10,167 @@ namespace {
 constexpr int k_threads = 256;
 constexpr float k_eps = 1e-6f;
 
-__device__ float bf16_to_float(const __nv_bfloat16 v) { return __bfloat162float(v); }
+__device__ __forceinline__ float to_f32(const __nv_bfloat16 v) { return __bfloat162float(v); }
 
-__device__ void stream_rms(const __nv_bfloat16* x, int hc, int hidden, float* out) {
-    for (int s = 0; s < hc; ++s) {
-        double sum = 0.0;
-        for (int d = threadIdx.x; d < hidden; d += blockDim.x) {
-            const float v = bf16_to_float(x[s * hidden + d]);
-            sum += static_cast<double>(v) * v;
-        }
-        __shared__ float reduce[k_threads];
-        reduce[threadIdx.x] = static_cast<float>(sum);
+__device__ __forceinline__ float normed(const __nv_bfloat16* x, const float* w, float inv_rms,
+                                        int idx) {
+    return to_f32(x[idx]) * inv_rms * (1.0f + w[idx]);
+}
+
+template <class T>
+__device__ __forceinline__ float load_as_f32(const T v);
+
+template <>
+__device__ __forceinline__ float load_as_f32<__nv_bfloat16>(const __nv_bfloat16 v) {
+    return to_f32(v);
+}
+
+template <>
+__device__ __forceinline__ float load_as_f32<float>(const float v) {
+    return v;
+}
+
+template <class T>
+__global__ void rms_kernel(const T* x, float* rms, int hc, int hidden, int offset) {
+    const int row = blockIdx.x;
+    const int s = blockIdx.y;
+    const T* src = x + (static_cast<std::size_t>(row) * hc + s) * hidden;
+    __shared__ float reduce[k_threads];
+    double sum = 0.0;
+    for (int d = threadIdx.x; d < hidden; d += blockDim.x) {
+        const float v = load_as_f32<T>(src[d]);
+        sum += static_cast<double>(v) * v;
+    }
+    reduce[threadIdx.x] = static_cast<float>(sum);
+    __syncthreads();
+    for (int step = blockDim.x / 2; step > 0; step >>= 1) {
+        if (threadIdx.x < step) reduce[threadIdx.x] += reduce[threadIdx.x + step];
         __syncthreads();
-        for (int step = blockDim.x / 2; step > 0; step >>= 1) {
-            if (threadIdx.x < step) reduce[threadIdx.x] += reduce[threadIdx.x + step];
-            __syncthreads();
-        }
-        if (threadIdx.x == 0) out[s] = sqrtf(reduce[0] / static_cast<float>(hidden) + k_eps);
-        __syncthreads();
+    }
+    if (threadIdx.x == 0) {
+        rms[static_cast<std::size_t>(row) * 3 * hc + offset + s] =
+            sqrtf(reduce[0] / static_cast<float>(hidden) + k_eps);
     }
 }
 
-__device__ float normed(const __nv_bfloat16* x, const float* w, float inv_rms, int idx) {
-    return bf16_to_float(x[idx]) * inv_rms * (1.0f + w[idx]);
-}
-
-__global__ void entry_kernel(Entry args) {
+__global__ void mid_kernel(const __nv_bfloat16* prev, const __nv_bfloat16* anchor,
+                           const float* norm_s, const float* norm_a, const float* norm_m,
+                           const float* rms, const __nv_bfloat16* a, float* mid, int hc,
+                           int hidden, int rank, bool entry) {
     const int row = blockIdx.x;
-    const int stream = args.hc * args.hidden;
-    const int in_dim = 2 * stream;
-    extern __shared__ char smem[];
-    auto* mid = reinterpret_cast<float*>(smem);
-    auto* rms_a = mid + args.rank;
-    auto* rms_s = rms_a + args.hc;
-
-    const __nv_bfloat16* anchor = args.anchor + static_cast<std::size_t>(row) * stream;
-    const __nv_bfloat16* prev = args.prev + static_cast<std::size_t>(row) * stream;
-    __nv_bfloat16* out = args.out + static_cast<std::size_t>(row) * stream;
-    float* scratch = args.scratch + static_cast<std::size_t>(row) * stream;
-    const float* gs = args.gs;
-    const float* gm = args.gm;
-
-    stream_rms(anchor, args.hc, args.hidden, rms_a);
-    stream_rms(prev, args.hc, args.hidden, rms_s);
-
-    if (threadIdx.x < args.rank) {
-        const int r = threadIdx.x;
-        double acc = 0.0;
-        for (int d = 0; d < in_dim; ++d) {
-            float cat;
+    const int r = blockIdx.y;
+    const int stream = hc * hidden;
+    const int in_dim = entry ? 2 * stream : stream;
+    const float* rr = rms + static_cast<std::size_t>(row) * 3 * hc;
+    __shared__ float reduce[k_threads];
+    double acc = 0.0;
+    for (int d = threadIdx.x; d < in_dim; d += blockDim.x) {
+        float cat;
+        if (!entry) {
+            cat = normed(prev + static_cast<std::size_t>(row) * stream, norm_m, 1.0f / rr[d / hidden], d);
+        } else {
             const int local = d < stream ? d : d - stream;
-            const int s = local / args.hidden;
-            if (d < stream) {
-                cat = normed(prev, args.norm_s, 1.0f / rms_s[s], local);
-            } else {
-                cat = normed(anchor, args.norm_a, 1.0f / rms_a[s], local);
-            }
-            acc += static_cast<double>(cat) * bf16_to_float(args.a[static_cast<std::size_t>(d) * args.rank + r]);
+            const int s = local / hidden;
+            const __nv_bfloat16* base =
+                (d < stream ? prev : anchor) + static_cast<std::size_t>(row) * stream;
+            const float* w = d < stream ? norm_s : norm_a;
+            const float inv = d < stream ? 1.0f / rr[hc + s] : 1.0f / rr[s];
+            cat = normed(base, w, inv, local);
         }
-        mid[r] = static_cast<float>(acc);
+        acc += static_cast<double>(cat) * to_f32(a[static_cast<std::size_t>(d) * rank + r]);
     }
+    reduce[threadIdx.x] = static_cast<float>(acc);
     __syncthreads();
-
-    for (int o = threadIdx.x; o < stream; o += blockDim.x) {
-        double acc = 0.0;
-        for (int r = 0; r < args.rank; ++r) {
-            acc += static_cast<double>(mid[r]) *
-                   bf16_to_float(args.b[static_cast<std::size_t>(r) * stream + o]);
-        }
-        scratch[o] = static_cast<float>(acc);
-    }
-    __syncthreads();
-
-    __shared__ float rms_d[4];
-    for (int s = 0; s < args.hc; ++s) {
-        double sum = 0.0;
-        for (int d = threadIdx.x; d < args.hidden; d += blockDim.x) {
-            const float v = scratch[s * args.hidden + d];
-            sum += static_cast<double>(v) * v;
-        }
-        __shared__ float reduce[k_threads];
-        reduce[threadIdx.x] = static_cast<float>(sum);
-        __syncthreads();
-        for (int step = blockDim.x / 2; step > 0; step >>= 1) {
-            if (threadIdx.x < step) reduce[threadIdx.x] += reduce[threadIdx.x + step];
-            __syncthreads();
-        }
-        if (threadIdx.x == 0) rms_d[s] = sqrtf(reduce[0] / static_cast<float>(args.hidden) + k_eps);
+    for (int step = blockDim.x / 2; step > 0; step >>= 1) {
+        if (threadIdx.x < step) reduce[threadIdx.x] += reduce[threadIdx.x + step];
         __syncthreads();
     }
-
-    for (int idx = threadIdx.x; idx < stream; idx += blockDim.x) {
-        const int s = idx / args.hidden;
-        const float af = bf16_to_float(anchor[idx]);
-        const float s_hat = normed(prev, args.norm_s, 1.0f / rms_s[s], idx) * (rms_a[s] / rms_s[s]);
-        const float ratio = args.delta_rms_match ? rms_a[s] / rms_d[s] : 1.0f;
-        const float g = tanhf(gs[idx]);
-        const float m = tanhf(gm[idx]);
-        out[idx] = __float2bfloat16(af + g * (s_hat - af) + m * scratch[idx] * ratio);
-    }
+    if (threadIdx.x == 0) mid[static_cast<std::size_t>(row) * rank + r] = reduce[0];
 }
 
-__global__ void mixer_kernel(Mixer args) {
+__global__ void up_kernel(const float* mid, const __nv_bfloat16* b, float* delta, int rank,
+                          int stream) {
     const int row = blockIdx.x;
-    const int stream = args.hc * args.hidden;
-    extern __shared__ char smem[];
-    auto* mid = reinterpret_cast<float*>(smem);
-    auto* rms_x = mid + args.rank;
-
-    const __nv_bfloat16* src = args.src + static_cast<std::size_t>(row) * stream;
-    __nv_bfloat16* out = args.out + static_cast<std::size_t>(row) * stream;
-    float* scratch = args.scratch + static_cast<std::size_t>(row) * stream;
-
-    stream_rms(out, args.hc, args.hidden, rms_x);
-
-    if (threadIdx.x < args.rank) {
-        const int r = threadIdx.x;
-        double acc = 0.0;
-        for (int d = 0; d < stream; ++d) {
-            const int s = d / args.hidden;
-            const float u = normed(src, args.norm, 1.0f / rms_x[s], d);
-            acc += static_cast<double>(u) * bf16_to_float(args.a[static_cast<std::size_t>(d) * args.rank + r]);
-        }
-        mid[r] = static_cast<float>(acc);
+    const int o = blockIdx.y * blockDim.x + threadIdx.x;
+    if (o >= stream) return;
+    const float* m = mid + static_cast<std::size_t>(row) * rank;
+    double acc = 0.0;
+    for (int r = 0; r < rank; ++r) {
+        acc += static_cast<double>(m[r]) * to_f32(b[static_cast<std::size_t>(r) * stream + o]);
     }
-    __syncthreads();
-
-    for (int o = threadIdx.x; o < stream; o += blockDim.x) {
-        double acc = 0.0;
-        for (int r = 0; r < args.rank; ++r) {
-            acc += static_cast<double>(mid[r]) *
-                   bf16_to_float(args.b[static_cast<std::size_t>(r) * stream + o]);
-        }
-        scratch[o] = static_cast<float>(acc);
-    }
-    __syncthreads();
-
-    __shared__ float rms_d[4];
-    for (int s = 0; s < args.hc; ++s) {
-        double sum = 0.0;
-        for (int d = threadIdx.x; d < args.hidden; d += blockDim.x) {
-            const float v = scratch[s * args.hidden + d];
-            sum += static_cast<double>(v) * v;
-        }
-        __shared__ float reduce[k_threads];
-        reduce[threadIdx.x] = static_cast<float>(sum);
-        __syncthreads();
-        for (int step = blockDim.x / 2; step > 0; step >>= 1) {
-            if (threadIdx.x < step) reduce[threadIdx.x] += reduce[threadIdx.x + step];
-            __syncthreads();
-        }
-        if (threadIdx.x == 0) rms_d[s] = sqrtf(reduce[0] / static_cast<float>(args.hidden) + k_eps);
-        __syncthreads();
-    }
-
-    for (int idx = threadIdx.x; idx < stream; idx += blockDim.x) {
-        const int s = idx / args.hidden;
-        const float x = bf16_to_float(out[idx]);
-        const float ratio = args.delta_rms_match ? rms_x[s] / rms_d[s] : 1.0f;
-        out[idx] = __float2bfloat16((1.0f + tanhf(args.dkappa[idx])) * x +
-                                    tanhf(args.gamma[idx]) * scratch[idx] * ratio);
-    }
+    delta[static_cast<std::size_t>(row) * stream + o] = static_cast<float>(acc);
 }
+
+__global__ void combine_kernel(const __nv_bfloat16* anchor, const __nv_bfloat16* prev,
+                               const __nv_bfloat16* norm_s_w, const float* rms, const float* delta,
+                               const float* g1, const float* g2, __nv_bfloat16* out, int hc,
+                               int hidden, bool entry, bool match) {
+    const int row = blockIdx.x;
+    const int idx = blockIdx.y * blockDim.x + threadIdx.x;
+    const int stream = hc * hidden;
+    if (idx >= stream) return;
+    const int s = idx / hidden;
+    const float* rr = rms + static_cast<std::size_t>(row) * 3 * hc;
+    const std::size_t off = static_cast<std::size_t>(row) * stream;
+    const float ratio = match ? rr[s] / rr[2 * hc + s] : 1.0f;
+    const float d = delta[off + idx];
+    float value;
+    if (entry) {
+        const float af = to_f32(anchor[off + idx]);
+        const float s_hat =
+            normed(prev + off, norm_s_w, 1.0f / rr[hc + s], idx) * (rr[s] / rr[hc + s]);
+        value = af + tanhf(g1[idx]) * (s_hat - af) + tanhf(g2[idx]) * d * ratio;
+    } else {
+        const float x = to_f32(out[off + idx]);
+        value = (1.0f + tanhf(g1[idx])) * x + tanhf(g2[idx]) * d * ratio;
+    }
+    out[off + idx] = __float2bfloat16(value);
+}
+
+constexpr int tiles(int n) { return (n + k_threads - 1) / k_threads; }
 
 }  // namespace
 
 void apply_entry(const Entry& args, cudaStream_t stream) {
-    SEPPIA_CHECK(args.anchor && args.prev && args.out && args.a && args.b && args.scratch,
+    SEPPIA_CHECK(args.anchor && args.prev && args.out && args.a && args.b && args.scratch &&
+                     args.mid && args.rms && args.rows > 0,
                  "loop::apply_entry: null argument");
-    const std::size_t smem = (static_cast<std::size_t>(args.rank) + 2 * args.hc) * sizeof(float);
-    entry_kernel<<<args.rows, k_threads, smem, stream>>>(args);
+    const int hc = args.hc;
+    const int stream_dim = hc * args.hidden;
+    rms_kernel<__nv_bfloat16><<<dim3(args.rows, hc), k_threads, 0, stream>>>(
+        args.anchor, args.rms, hc, args.hidden, 0);
+    rms_kernel<__nv_bfloat16><<<dim3(args.rows, hc), k_threads, 0, stream>>>(
+        args.prev, args.rms, hc, args.hidden, hc);
+    mid_kernel<<<dim3(args.rows, args.rank), k_threads, 0, stream>>>(
+        args.prev, args.anchor, args.norm_s, args.norm_a, nullptr, args.rms, args.a, args.mid, hc,
+        args.hidden, args.rank, true);
+    up_kernel<<<dim3(args.rows, tiles(stream_dim)), k_threads, 0, stream>>>(
+        args.mid, args.b, args.scratch, args.rank, stream_dim);
+    rms_kernel<float><<<dim3(args.rows, hc), k_threads, 0, stream>>>(
+        args.scratch, args.rms, hc, args.hidden, 2 * hc);
+    combine_kernel<<<dim3(args.rows, tiles(stream_dim)), k_threads, 0, stream>>>(
+        args.anchor, args.prev, args.norm_s, args.rms, args.scratch, args.gs, args.gm, args.out,
+        hc, args.hidden, true, args.delta_rms_match);
     SEPPIA_CHECK(cudaGetLastError() == cudaSuccess, "loop::apply_entry: launch failed");
 }
 
 void apply_mixer(const Mixer& args, cudaStream_t stream) {
-    SEPPIA_CHECK(args.src && args.out && args.a && args.b && args.scratch,
+    SEPPIA_CHECK(args.src && args.out && args.a && args.b && args.scratch && args.mid && args.rms,
                  "loop::apply_mixer: null argument");
-    const std::size_t smem = (static_cast<std::size_t>(args.rank) + args.hc) * sizeof(float);
-    mixer_kernel<<<args.rows, k_threads, smem, stream>>>(args);
+    const int hc = args.hc;
+    const int stream_dim = hc * args.hidden;
+    rms_kernel<__nv_bfloat16><<<dim3(args.rows, hc), k_threads, 0, stream>>>(
+        args.out, args.rms, hc, args.hidden, 0);
+    mid_kernel<<<dim3(args.rows, args.rank), k_threads, 0, stream>>>(
+        args.src, args.src, args.norm, args.norm, args.norm, args.rms, args.a, args.mid, hc,
+        args.hidden, args.rank, false);
+    up_kernel<<<dim3(args.rows, tiles(stream_dim)), k_threads, 0, stream>>>(
+        args.mid, args.b, args.scratch, args.rank, stream_dim);
+    rms_kernel<float><<<dim3(args.rows, hc), k_threads, 0, stream>>>(
+        args.scratch, args.rms, hc, args.hidden, 2 * hc);
+    combine_kernel<<<dim3(args.rows, tiles(stream_dim)), k_threads, 0, stream>>>(
+        nullptr, nullptr, nullptr, args.rms, args.scratch, args.dkappa, args.gamma, args.out, hc,
+        args.hidden, false, args.delta_rms_match);
     SEPPIA_CHECK(cudaGetLastError() == cudaSuccess, "loop::apply_mixer: launch failed");
 }
 

@@ -18,6 +18,8 @@ struct Entry {
     const float* gs = nullptr;
     const float* gm = nullptr;
     float* scratch = nullptr;
+    float* mid = nullptr;
+    float* rms = nullptr;
     int rows = 0;
     int hc = 4;
     int hidden = 2048;
@@ -34,6 +36,8 @@ struct Mixer {
     const float* gamma = nullptr;
     const float* dkappa = nullptr;
     float* scratch = nullptr;
+    float* mid = nullptr;
+    float* rms = nullptr;
     int rows = 0;
     int hc = 4;
     int hidden = 2048;

@@ -30,6 +30,30 @@ constexpr auto k_poll_interval = std::chrono::milliseconds(50);
 constexpr auto k_heartbeat_interval = std::chrono::seconds(5);
 constexpr std::string_view k_heartbeat_comment = ": keep-alive\n\n";
 
+int request_priority(const httplib::Request& req) {
+    const std::string raw = req.get_header_value("x-seppia-priority");
+    if (raw.empty()) return 0;
+    try {
+        return std::clamp(std::stoi(raw), 0, 3);
+    } catch (const std::exception&) {
+        return 0;
+    }
+}
+
+uint64_t request_affinity(const httplib::Request& req, const Json& body) {
+    std::string key = req.get_header_value("x-seppia-session");
+    if (key.empty() && body.is_object() && body.contains("user") && body["user"].is_string()) {
+        key = body["user"].get<std::string>();
+    }
+    if (key.empty()) return 0;
+    uint64_t hash = 1469598103934665603ULL;
+    for (const unsigned char c : key) {
+        hash ^= c;
+        hash *= 1099511628211ULL;
+    }
+    return hash == 0 ? 1 : hash;
+}
+
 struct ClientDisconnected final : std::exception {
     const char* what() const noexcept override { return "client disconnected"; }
 };
@@ -306,6 +330,8 @@ void ChatService::handle_completions(const httplib::Request& req, httplib::Respo
         }
         if (!body.is_object()) throw BadRequest("request body must be a JSON object");
         parsed = parse_request(body, fmt_, max_model_len_, sampling_defaults_, image_options_);
+        parsed.priority = request_priority(req);
+        parsed.affinity = request_affinity(req, body);
     } catch (const BadRequest& e) {
         send_error(res, e.status, e.what(), e.param);
         return;
@@ -328,7 +354,8 @@ void ChatService::handle_completions(const httplib::Request& req, httplib::Respo
 
 void ChatService::complete(const httplib::Request& req, httplib::Response& res, ChatRequest request) {
     auto job = std::make_shared<Job>(std::move(request.prompt_ids), request.max_new_tokens,
-                                     request.sampling, std::move(request.images));
+                                     request.sampling, std::move(request.images),
+                                     request.priority, request.affinity);
     if (!scheduler_.submit(job)) {
         res.set_header("Retry-After", "1");
         send_error(res, 503, "server busy: request queue is full");
@@ -493,6 +520,15 @@ void ChatService::handle_responses(const httplib::Request& req, httplib::Respons
             }
         }
         chat_body["messages"] = messages;
+        parsed.priority = request_priority(req);
+        parsed.affinity = request_affinity(req, body);
+        if (prev != nullptr && prev->is_string()) {
+            parsed.affinity = request_affinity(req, Json{{"user", prev->get<std::string>()}});
+        }
+        if (metadata.is_object() && metadata.contains("priority") &&
+            metadata["priority"].is_number_integer()) {
+            parsed.priority = std::clamp(metadata["priority"].get<int>(), 0, 3);
+        }
     } catch (const Json::parse_error& e) {
         send_error(res, 400, std::string("invalid JSON body: ") + e.what());
         return;
@@ -556,7 +592,8 @@ void ChatService::run_responses(const httplib::Request& req, httplib::Response& 
                                 ChatRequest request, Json chat_messages, bool store, Json metadata,
                                 bool parallel) {
     auto job = std::make_shared<Job>(std::move(request.prompt_ids), request.max_new_tokens,
-                                     request.sampling, std::move(request.images));
+                                     request.sampling, std::move(request.images),
+                                     request.priority, request.affinity);
     if (!scheduler_.submit(job)) {
         res.set_header("Retry-After", "1");
         send_error(res, 503, "server busy: request queue is full");
@@ -835,7 +872,8 @@ void ChatService::run_responses(const httplib::Request& req, httplib::Response& 
 void ChatService::start_background(const std::string& id, ChatRequest request, Json chat_messages,
                                    bool store, Json metadata, bool parallel) {
     auto job = std::make_shared<Job>(std::move(request.prompt_ids), request.max_new_tokens,
-                                     request.sampling, std::move(request.images));
+                                     request.sampling, std::move(request.images),
+                                     request.priority, request.affinity);
     if (!scheduler_.submit(job)) throw std::runtime_error("server busy: request queue is full");
     text::StreamOptions opts;
     opts.stop = std::move(request.stop);
@@ -896,6 +934,14 @@ void ChatService::handle_messages(const httplib::Request& req, httplib::Response
         const Json* think = body.contains("thinking") ? &body["thinking"] : nullptr;
         thinking = think != nullptr && think->is_object() && think->value("type", "") == "enabled";
         parsed = parse_request(chat_body, fmt_, max_model_len_, sampling_defaults_, image_options_);
+        parsed.priority = request_priority(req);
+        parsed.affinity = request_affinity(req, body);
+        if (body.contains("metadata") && body["metadata"].is_object()) {
+            const Json& meta = body["metadata"];
+            if (meta.contains("priority") && meta["priority"].is_number_integer()) {
+                parsed.priority = std::clamp(meta["priority"].get<int>(), 0, 3);
+            }
+        }
     } catch (const Json::parse_error& e) {
         send_error(res, 400, std::string("invalid JSON body: ") + e.what());
         return;
@@ -933,7 +979,8 @@ void ChatService::handle_count_tokens(const httplib::Request& req, httplib::Resp
 void ChatService::run_messages(const httplib::Request& req, httplib::Response& res,
                                ChatRequest request, bool thinking) {
     auto job = std::make_shared<Job>(std::move(request.prompt_ids), request.max_new_tokens,
-                                     request.sampling, std::move(request.images));
+                                     request.sampling, std::move(request.images),
+                                     request.priority, request.affinity);
     if (!scheduler_.submit(job)) {
         res.set_header("Retry-After", "1");
         send_error(res, 503, "server busy: request queue is full");

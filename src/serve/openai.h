@@ -44,6 +44,8 @@ struct ChatRequest {
     Json tools;
     bool stream = false;
     bool include_usage = false;
+    int priority = 0;
+    uint64_t affinity = 0;
 };
 
 ChatRequest parse_request(const Json& body, const text::ChatFormat& fmt, int max_model_len,

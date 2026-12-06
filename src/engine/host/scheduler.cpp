@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <exception>
+#include <limits>
 #include <random>
 #include <span>
 #include <string>
@@ -36,12 +37,14 @@ void log_request(const Job& job, const GenerateStats& st) {
 }  // namespace
 
 Job::Job(std::vector<int32_t>&& prompt_ids_in, int max_new_tokens_in, Sampling sampling_in,
-         std::vector<PromptImage>&& images_in)
+         std::vector<PromptImage>&& images_in, int priority_in, uint64_t affinity_in)
     : id("chatcmpl-" + random_hex32()),
       prompt_ids(std::move(prompt_ids_in)),
       images(std::move(images_in)),
       max_new_tokens(max_new_tokens_in),
       sampling(sampling_in),
+      priority(priority_in),
+      affinity(affinity_in),
       submitted_at(Clock::now()) {}
 
 std::optional<Clock::time_point> Job::started_at() const {
@@ -119,6 +122,25 @@ int Scheduler::busy_slots() const {
     return busy;
 }
 
+std::shared_ptr<Job> Scheduler::take_next() {
+    const Clock::time_point now = Clock::now();
+    std::size_t best = 0;
+    int best_rank = std::numeric_limits<int>::min();
+    for (std::size_t i = 0; i < waiting_.size(); ++i) {
+        const auto& job = waiting_[i];
+        const double waited_s = std::chrono::duration<double>(now - job->submitted_at).count();
+        const int aging = std::min(3, static_cast<int>(waited_s / 10.0));
+        const int rank = job->priority * 4 + aging;
+        if (rank > best_rank) {
+            best_rank = rank;
+            best = i;
+        }
+    }
+    std::shared_ptr<Job> job = std::move(waiting_[best]);
+    waiting_.erase(waiting_.begin() + static_cast<std::ptrdiff_t>(best));
+    return job;
+}
+
 bool Scheduler::submit(std::shared_ptr<Job> job) {
     if (!job) return false;
     {
@@ -145,6 +167,18 @@ void Scheduler::withdraw(const std::shared_ptr<Job>& job) {
         }
     }
     if (removed) job->finish();
+}
+
+Scheduler::Slot* Scheduler::free_slot_for(uint64_t affinity) {
+    Slot* fresh = nullptr;
+    Slot* any = nullptr;
+    for (Slot& slot : slots_) {
+        if (slot.job) continue;
+        if (affinity != 0 && slot.affinity == affinity) return &slot;
+        if (slot.affinity == 0 && fresh == nullptr) fresh = &slot;
+        if (any == nullptr) any = &slot;
+    }
+    return fresh != nullptr ? fresh : any;
 }
 
 SchedulerStats Scheduler::stats() const {
@@ -210,8 +244,7 @@ void Scheduler::worker_loop_serial() {
             std::unique_lock lock(mu_);
             cv_.wait(lock, [&] { return !waiting_.empty() || closed_; });
             if (closed_) return;
-            job = waiting_.front();
-            waiting_.pop_front();
+            job = take_next();
             active_ = job;
         }
         run_job(*job);
@@ -238,12 +271,14 @@ void Scheduler::worker_loop_slots() {
                 }
                 return;
             }
-            for (Slot& slot : slots_) {
-                if (slot.job || waiting_.empty()) continue;
-                slot.job = std::move(waiting_.front());
-                waiting_.pop_front();
-                slot.emitted = 0;
-                slot.started = false;
+            while (!waiting_.empty() && free_slot_for(0) != nullptr) {
+                std::shared_ptr<Job> job = take_next();
+                Slot* slot = free_slot_for(job->affinity);
+                if (slot == nullptr) slot = free_slot_for(0);
+                slot->job = std::move(job);
+                slot->affinity = slot->job->affinity;
+                slot->emitted = 0;
+                slot->started = false;
             }
             did_work = busy_slots() > 0;
         }

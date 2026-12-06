@@ -1108,6 +1108,8 @@ nn::Tensor<__nv_bfloat16> Qwen4Runtime::run_qsa_layer(nn::Ctx& c, const LayerWei
             dec.gate_row_stride = gate_rs;
             dec.m = tokens;
             dec.format = state_->kv_fmt;
+            static const bool aux_persist = env::flag("SEPPIA_AUX_CACHE").value_or(true);
+            dec.persist_aux = aux_persist;
             static const bool seal_l2 = env::flag("SEPPIA_SEAL_L2").value_or(true);
             dec.use_l2 = seal_l2 &&
                          cfg_.profile.precision.paths.l2_hints == gpu::L2HintMode::evict_first &&

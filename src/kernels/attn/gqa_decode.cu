@@ -620,7 +620,7 @@ gqa_decode_tc_split_kernel(const uint16_t* __restrict__ q, const uint16_t* __res
                            const int32_t* __restrict__ selected_blocks, int top_blocks,
                            int compress_ratio, int budget_tokens, float scale_log2e,
                            float* __restrict__ partials, uint16_t* __restrict__ out,
-                           bool use_l2) {
+                           bool use_l2, bool persist_aux) {
     const uint64_t kv_pol = use_l2 ? l2::policy<l2::Evict::first>() : 0;
     using S = GqaTcSplitSmem<Tag::k_is_seal>;
     extern __shared__ __align__(128) char smc[];
@@ -855,6 +855,10 @@ gqa_decode_tc_split_kernel(const uint16_t* __restrict__ q, const uint16_t* __res
         }
         __syncwarp();
 
+        if (!persist_aux) {
+            k_bi = -1;
+            v_bi = -1;
+        }
         stage_tc_split_kv_warp<Tag, false>(s_kv_w, s_tok_w, k_cache, aux_cache, k_sink, k_win,
                                            kv_heads, g, boundary, s_lut, lane, kv_pol, k_bi, k_mu0,
                                            k_mu1);
@@ -1469,7 +1473,7 @@ void run_gqa_decode(const GqaDecode& args, int splits, bool use_tc_dense_m, bool
             args.k_win, args.v_win, args.shape.q_heads, args.shape.kv_heads, args.m, splits,
             args.pos0, args.pos_dev, args.selected_blocks, args.top_blocks, args.compress_ratio,
             args.budget_tokens, scale_log2e, static_cast<float*>(args.scratch),
-            static_cast<uint16_t*>(args.out), args.use_l2);
+            static_cast<uint16_t*>(args.out), args.use_l2, args.persist_aux);
         CUDA_CHECK(cudaGetLastError());
     } else {
         constexpr std::size_t k_smem = static_cast<std::size_t>(GqaSmem<Tag::k_is_seal>::k_bytes);

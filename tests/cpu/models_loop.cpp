@@ -107,6 +107,7 @@ void test_visit_plan() {
     SEPPIA_TEST_EQ(visits[0].pass, 0);
     SEPPIA_TEST_EQ(visits[2].layer, 2);
     SEPPIA_TEST_CHECK(visits[2].capture_anchor);
+    SEPPIA_TEST_CHECK(visits[2].first_visit);
     SEPPIA_TEST_CHECK(!visits[2].entry);
     SEPPIA_TEST_EQ(visits[3].layer, 3);
     SEPPIA_TEST_CHECK(visits[3].capture_exit);
@@ -114,6 +115,7 @@ void test_visit_plan() {
     SEPPIA_TEST_EQ(visits[4].layer, 2);
     SEPPIA_TEST_EQ(visits[4].pass, 1);
     SEPPIA_TEST_CHECK(visits[4].entry);
+    SEPPIA_TEST_CHECK(!visits[4].first_visit);
     SEPPIA_TEST_CHECK(!visits[4].capture_anchor);
     SEPPIA_TEST_EQ(visits[5].layer, 3);
     SEPPIA_TEST_EQ(visits[5].pass, 1);
@@ -122,6 +124,7 @@ void test_visit_plan() {
 
     SEPPIA_TEST_EQ(visits[6].layer, 4);
     SEPPIA_TEST_EQ(visits[6].pass, 1);
+    SEPPIA_TEST_CHECK(visits[6].first_visit);
     SEPPIA_TEST_EQ(visits[7].layer, 5);
     fs::remove_all(dir);
 }

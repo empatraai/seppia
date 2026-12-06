@@ -251,6 +251,7 @@ std::vector<LoopVisit> loop_visits(const LoopAdapter& adapter, int num_layers) {
         visit.mixer = -1;
         visit.capture_anchor = false;
         visit.capture_exit = false;
+        visit.first_visit = true;
         visits.push_back(visit);
     }
 
@@ -262,6 +263,7 @@ std::vector<LoopVisit> loop_visits(const LoopAdapter& adapter, int num_layers) {
             visit.mixer = pass > 0 && adapter.mixer_for(layer) != nullptr ? layer : -1;
             visit.capture_anchor = pass == 0 && layer == adapter.core_start;
             visit.capture_exit = layer == adapter.core_end - 1;
+            visit.first_visit = pass == 0;
             visits.push_back(visit);
         }
     }
@@ -273,6 +275,7 @@ std::vector<LoopVisit> loop_visits(const LoopAdapter& adapter, int num_layers) {
         visit.mixer = -1;
         visit.capture_anchor = false;
         visit.capture_exit = false;
+        visit.first_visit = true;
         visits.push_back(visit);
     }
     return visits;

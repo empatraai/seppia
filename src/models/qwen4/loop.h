@@ -15,6 +15,7 @@ struct LoopVisit {
     int mixer = -1;
     bool capture_anchor = false;
     bool capture_exit = false;
+    bool first_visit = false;
 };
 
 struct LoopMixer {

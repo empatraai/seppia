@@ -1554,11 +1554,16 @@ void Qwen4Runtime::emit_decode_full(nn::Ctx& c, int m, bool record_snapshots,
         const LoopVisit* visit = loop_.has_value() ? &loop_visits_[visit_idx] : nullptr;
         const int il = visit != nullptr ? visit->layer : static_cast<int>(visit_idx);
         if (visit != nullptr) loop_before(c, *visit, m, hc_state);
+        const bool snap_visit = record_snapshots && (visit == nullptr || visit->first_visit);
         run_layer(c, il, hc_state, hc_norm, hc_norm_valid, hc_q8_valid,
                   next_layer_norm_w(il, model_.num_layers, true),
                   next_layer_wants_hc_q8(il, model_.num_layers, true, m), 0, state_->dev_pos,
-                  nullptr, false, sparse_qsa, record_snapshots, state_->dev_taps);
+                  nullptr, false, sparse_qsa, snap_visit, state_->dev_taps);
         if (visit != nullptr) loop_after(*visit, m, hc_state);
+        if (visit != nullptr && visit->capture_exit && visit->pass + 1 < loop_->passes) {
+            hc_norm_valid = false;
+            hc_q8_valid = false;
+        }
     }
     if (!c.is_measuring()) {
         seal_step_all_layers(m);
@@ -1807,19 +1812,24 @@ PrefillResult Qwen4Runtime::prefill(const PrefillRequest& req, draft::Drafter* d
             const LoopVisit* visit = loop_.has_value() ? &loop_visits_[visit_idx] : nullptr;
             const int il = visit != nullptr ? visit->layer : static_cast<int>(visit_idx);
             if (visit != nullptr) loop_before(c, *visit, n, hc_state);
+            const bool snap_visit = record_snapshots && (visit == nullptr || visit->first_visit);
             if (il == ple_layer) {
                 if (ple_layer > 0) stage_chunk_ple();
                 state_->ple_ready_event.wait(stream_.get());
             }
             run_layer(c, il, hc_state, hc_norm, hc_norm_valid, hc_q8_valid,
                       next_layer_norm_w(il, model_.num_layers, false), false, pos0, nullptr,
-                      has_images ? mrope_dev.data : nullptr, true, false, false,
+                      has_images ? mrope_dev.data : nullptr, true, false, snap_visit,
                       record_taps ? taps.data : nullptr);
             if (state_->has_ple && il == ple_layer) {
                 state_->ple_consumed_event.record(stream_.get());
                 state_->ple_dev_in_use = true;
             }
             if (visit != nullptr) loop_after(*visit, n, hc_state);
+            if (visit != nullptr && visit->capture_exit && visit->pass + 1 < loop_->passes) {
+                hc_norm_valid = false;
+                hc_q8_valid = false;
+            }
         }
 
         const int last_slot = tap_slot_[static_cast<std::size_t>(model_.num_layers - 1)];

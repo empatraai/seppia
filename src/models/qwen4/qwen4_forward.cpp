@@ -1453,7 +1453,9 @@ void Qwen4Runtime::run_moe_and_combine(nn::Ctx& c, const LayerWeights& lw,
                                            pass_work.tiles_n, c.stream);
                 if (copy_fill) {
                     kernels::moe::cache::fetch_jobs(cache, c.stream);
-                    split_up = overlap_fill && split_expert > 0 &&
+                    static const bool split_enabled =
+                        env::flag("SEPPIA_MOE_SPLIT").value_or(false);
+                    split_up = split_enabled && overlap_fill && split_expert > 0 &&
                                split_expert < shape.experts &&
                                kernels::moe::wgemm_q8_supported(
                                    lw.moe.experts.w13_format, lw.moe.experts.gate_up, true,

@@ -1233,7 +1233,7 @@ __device__ __forceinline__ void wgemm_q8_kloop(unsigned char* smem, uint32_t a_s
                                                const int8_t* (&asrc)[k_tm / 32], uint32_t asz_mask,
                                                const float2* dssrc, int dssz,
                                                float (&acc)[k_tm / 16][2][4]) {
-    using C = WgemmQ8Cfg<k_tm, k_fmt == weights::ExpertFormat::q5_k>;
+    using C = WgemmQ8Cfg<k_tm, k_fmt == weights::ExpertFormat::q5_k && k_tm <= 64>;
     unsigned char* w_smem = smem + C::k_off_w;
     unsigned char* qh_smem = smem + C::k_off_qh;
     const auto* ads_smem = reinterpret_cast<const float2*>(smem + C::k_off_ads);
@@ -1313,7 +1313,7 @@ __global__ void __launch_bounds__(
         ? 2
         : 1)
 wgemm_q8_kernel(const WgemmQ8Args g) {
-    using C = WgemmQ8Cfg<k_tm, k_fmt == weights::ExpertFormat::q5_k>;
+    using C = WgemmQ8Cfg<k_tm, k_fmt == weights::ExpertFormat::q5_k && k_tm <= 64>;
 
     extern __shared__ __align__(128) unsigned char smem[];
 
@@ -1675,6 +1675,9 @@ void dispatch_wgemm_shape(const Shape& shape, const char* err_tag, Fn&& fn) {
 
 template <weights::ExpertFormat k_fmt, bool k_split, bool k_softcap>
 void launch_wgemm_q8_up(int tile_m, int grid, Stream stream, const WgemmQ8Args& g) {
+    if constexpr (k_fmt == weights::ExpertFormat::q5_k) {
+        if (tile_m == 128) tile_m = 64;
+    }
     if (tile_m == 32) {
         launch_dyn_smem<wgemm_q8_kernel<k_fmt, WgemmMode::up, k_split, 32, k_softcap>,
                         WgemmQ8Cfg<32, k_fmt == weights::ExpertFormat::q5_k>::k_smem_bytes>(
@@ -1685,8 +1688,7 @@ void launch_wgemm_q8_up(int tile_m, int grid, Stream stream, const WgemmQ8Args& 
             grid, stream, g);
     } else {
         launch_dyn_smem<wgemm_q8_kernel<k_fmt, WgemmMode::up, k_split, 128, k_softcap>,
-                        WgemmQ8Cfg<128, k_fmt == weights::ExpertFormat::q5_k>::k_smem_bytes>(
-            grid, stream, g);
+                        WgemmQ8Cfg<128>::k_smem_bytes>(grid, stream, g);
     }
 }
 
@@ -1718,8 +1720,7 @@ void launch_wgemm_q8_fmt(bool split, bool softcap, int tile_m, int grid, Stream 
                 grid, stream, g);
         } else {
             launch_dyn_smem<wgemm_q8_kernel<k_fmt, WgemmMode::down, false, 128, false>,
-                            WgemmQ8Cfg<128, k_fmt == weights::ExpertFormat::q5_k>::k_smem_bytes>(
-                grid, stream, g);
+                            WgemmQ8Cfg<128>::k_smem_bytes>(grid, stream, g);
         }
     }
 }
@@ -1750,9 +1751,8 @@ void run_wgemm_q8(const void* codes, weights::ExpertFormat fmt, weights::GateUpL
     const bool q5 = fmt == weights::ExpertFormat::q5_k;
     const int tile_m =
         (tr == 32) ? 32
-                   : ((k_is_up && avg_pairs > 32 &&
-                       fast_smem_fits(facts, q5 ? WgemmQ8Cfg<128, true>::k_smem_bytes
-                                                : WgemmQ8Cfg<128>::k_smem_bytes))
+                   : ((!q5 && k_is_up && avg_pairs > 32 &&
+                       fast_smem_fits(facts, WgemmQ8Cfg<128>::k_smem_bytes))
                           ? 128
                           : 64);
     const WgemmQ8Args g{static_cast<const uint8_t*>(codes), a_i8,
@@ -1909,9 +1909,9 @@ bool wgemm_q8_supported(weights::ExpertFormat format, weights::GateUpLayout, boo
     const int k = is_up ? shape.hidden : shape.inter;
     const int n = is_up ? (2 * shape.inter) : shape.hidden;
     if (k <= 0 || n <= 0 || (k % 256) != 0 || (n % k_tn) != 0) return false;
-    return fast_smem_fits(
-        facts, format == weights::ExpertFormat::q5_k ? WgemmQ8Cfg<128, true>::k_smem_bytes
-                                                     : WgemmQ8Cfg<128>::k_smem_bytes);
+    return fast_smem_fits(facts, format == weights::ExpertFormat::q5_k
+                                     ? WgemmQ8Cfg<64, true>::k_smem_bytes
+                                     : WgemmQ8Cfg<128>::k_smem_bytes);
 }
 
 void quantize_q8(const uint16_t* x_bf16, int rows, int cols, int8_t* out_i8, float* out_ds,

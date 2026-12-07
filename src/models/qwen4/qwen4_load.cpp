@@ -1,6 +1,7 @@
 #include "models/qwen4/moe_host.h"
 #include "models/qwen4/mtp.h"
 #include "models/qwen4/qwen4_internal.h"
+#include "models/qwen4/script_lock.h"
 
 #include "core/cuda/check.h"
 #include "core/cuda/uploader.h"
@@ -15,6 +16,7 @@
 #include "models/common/host_stage.h"
 #include "models/common/nvfp4_reorder.h"
 #include "seppia/kv.h"
+#include "weights/kquant_host.h"
 
 #include <cuda_runtime.h>
 
@@ -196,6 +198,42 @@ class Loader {
         return upload_bf16_from_f32(vals);
     }
 
+    weights::Dense requantize_rows(std::string_view name, int rows, int cols,
+                                   weights::DenseFormat fmt) {
+        const checkpoint::TensorInfo& t = bundle_.require(name);
+        const std::size_t elems = static_cast<std::size_t>(rows) * static_cast<std::size_t>(cols);
+        const std::size_t row_bytes = weights::kquant_row_bytes(fmt, cols);
+        SEPPIA_CHECK(row_bytes > 0, "qwen4 load: bad k-quant target for " + std::string(name));
+        std::vector<float> vals;
+        if (t.storage == weights::Storage::q8_0) {
+            const std::byte* src =
+                t.data != nullptr ? t.data : (t.mapped != nullptr ? t.mapped->data() + t.file_offset
+                                                                  : nullptr);
+            SEPPIA_CHECK(src != nullptr, "qwen4 load: no data for " + std::string(name));
+            const std::size_t blocks = elems / 32;
+            SEPPIA_CHECK(t.bytes == blocks * 34, "qwen4 load: q8_0 size mismatch for " +
+                                                     std::string(name));
+            vals.resize(elems);
+            for (std::size_t b = 0; b < blocks; ++b) {
+                std::uint16_t d_bits = 0;
+                std::memcpy(&d_bits, src + b * 34, sizeof(d_bits));
+                const float d = f16_to_f32(d_bits);
+                const auto* qs = reinterpret_cast<const std::int8_t*>(src + b * 34 + 2);
+                float* out = vals.data() + b * 32;
+                for (int i = 0; i < 32; ++i) out[i] = d * static_cast<float>(qs[i]);
+            }
+        } else {
+            vals = bundle_.read_f32(name);
+        }
+        SEPPIA_CHECK(vals.size() == elems,
+                     "qwen4 load: requant numel mismatch for " + std::string(name));
+        std::vector<std::uint8_t> packed(static_cast<std::size_t>(rows) * row_bytes);
+        weights::quantize_kquant_rows(fmt, vals.data(), rows, cols, packed.data());
+        void* d = heap_.alloc(packed.size(), 256);
+        host_stage_.stage_bytes(d, packed.data(), packed.size(), uploader_, stream_);
+        return weights::Dense{d, nullptr, nullptr, nullptr, rows, cols, 0, fmt};
+    }
+
     weights::Dense dense(std::string_view name, int rows, int cols,
                          std::optional<weights::DenseFormat> force_fmt = std::nullopt) {
         const checkpoint::TensorInfo& t = bundle_.require(name);
@@ -203,6 +241,9 @@ class Loader {
             const auto fmt = storage_to_dense(t.storage);
             SEPPIA_CHECK(fmt.has_value(),
                          "qwen4 load: unsupported quantized dense format for " + std::string(name));
+            if (force_fmt.has_value() && *force_fmt != *fmt && weights::is_kquant(*force_fmt)) {
+                return requantize_rows(name, rows, cols, *force_fmt);
+            }
             if (*fmt == weights::DenseFormat::q8_0) {
                 const std::array<std::pair<const checkpoint::TensorInfo*, int>, 1> part{
                     std::pair{&t, rows}};
@@ -1111,6 +1152,39 @@ std::unique_ptr<Weights> load_weights(const RuntimeConfig& cfg, const ModelConfi
         w->has_mtp_tensors = bundle.contains("mtp.fc_embedding.weight") &&
                              bundle.contains("mtp.fc_hidden.weight") &&
                              bundle.contains("mtp.layers.0.self_attn.q_proj.weight");
+    }
+
+    if (cfg.script_lock_bias > 0.0f) {
+        const gguf::File* g = bundle.gguf();
+        const auto* tokens = g != nullptr ? g->kv_string_array("tokenizer.ggml.tokens") : nullptr;
+        if (tokens != nullptr && tokens->size() == static_cast<std::size_t>(vocab)) {
+            std::vector<std::uint8_t> first;
+            std::vector<std::uint8_t> last;
+            std::vector<std::uint8_t> mixed;
+            script::build_tables(*tokens, first, last, mixed);
+            std::size_t latin = 0;
+            std::size_t cyrillic = 0;
+            std::size_t mixed_count = 0;
+            for (std::size_t id = 0; id < first.size(); ++id) {
+                latin += first[id] == script::kLatin;
+                cyrillic += first[id] == script::kCyrillic;
+                mixed_count += mixed[id] != 0;
+            }
+            w->script_first = cuda::DeviceBuffer(first.size());
+            w->script_last = cuda::DeviceBuffer(last.size());
+            w->script_mixed = cuda::DeviceBuffer(mixed.size());
+            w->script_first.copy_from_host_async(first.data(), first.size(), stream);
+            w->script_last.copy_from_host_async(last.data(), last.size(), stream);
+            w->script_mixed.copy_from_host_async(mixed.data(), mixed.size(), stream);
+            w->script_lock_bias = cfg.script_lock_bias;
+            w->script_lock = true;
+            cuda::sync_setup(stream);
+            std::fprintf(stderr,
+                         "seppia[qwen4]: script-lock %.2f (%zu latin / %zu cyrillic first, %zu mixed tokens)\n",
+                         static_cast<double>(cfg.script_lock_bias), latin, cyrillic, mixed_count);
+        } else {
+            std::fprintf(stderr, "seppia[qwen4]: script-lock disabled: tokenizer vocab mismatch\n");
+        }
     }
 
     uint64_t h = 14695981039346656037ULL;

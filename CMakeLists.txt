@@ -189,6 +189,7 @@ add_library(seppia_model_qwen4_host STATIC
   src/models/qwen4/loop.cpp
   src/models/qwen4/moe_host.cpp
   src/models/qwen4/ple.cpp
+  src/models/qwen4/script_lock.cpp
 )
 target_include_directories(seppia_model_qwen4_host PUBLIC
   ${PROJECT_SOURCE_DIR}/include
@@ -431,6 +432,8 @@ if(SEPPIA_ENABLE_CUDA)
   seppia_link(seppia_tier_cuda PUBLIC seppia_tier_host seppia_core_cuda)
 
   add_library(seppia_model_qwen4 STATIC
+    src/models/qwen4/langfix.cpp
+    src/models/qwen4/langfix.cu
     src/models/qwen4/mtp.cpp
     src/models/qwen4/qwen4.cpp
     src/models/qwen4/qwen4_forward.cpp
@@ -438,6 +441,7 @@ if(SEPPIA_ENABLE_CUDA)
     src/kernels/qwen4/loop.cu
     src/models/qwen4/qwen4_load.cpp
     src/models/qwen4/qwen4_spec.cpp
+    src/models/qwen4/script_lock.cu
     src/models/qwen4/vision.cpp
     src/models/qwen4/kernels/vision/vision.cu
   )
@@ -543,6 +547,8 @@ if(SEPPIA_BUILD_TESTS)
   seppia_add_test(cpu core_gguf tests/cpu/core_gguf.cpp seppia_core_host)
   seppia_add_test(cpu core_layout_pack tests/cpu/core_layout_pack.cpp seppia_core_host)
   seppia_add_test(cpu core_logit_bias tests/cpu/core_logit_bias.cpp seppia_core_host)
+  seppia_add_test(cpu weights_kquant tests/cpu/weights_kquant.cpp seppia_models_common_host)
+  seppia_add_test(cpu script_lock tests/cpu/script_lock.cpp seppia_model_qwen4_host)
   seppia_add_test(cpu core_os_memory tests/cpu/core_os_memory.cpp seppia_core_host)
   seppia_add_test(cpu weights_policy tests/cpu/weights_policy.cpp seppia_weights)
   seppia_add_test(cpu gpu_profile tests/cpu/gpu_profile.cpp seppia_gpu_host)

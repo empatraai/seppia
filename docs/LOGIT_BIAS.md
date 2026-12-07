@@ -77,3 +77,7 @@ The guard lowers tokens; it does not repair weak language skills, misspellings, 
 hard Han ban also removes legitimate Chinese quotations and translation output, which is why it is
 opt-in and serve-wide. It does not touch English words, code, or identifiers, so mixed Russian and
 English technical text keeps working.
+Cross-script word continuations (`всегдаhad`, `уменьшаютparasитные`) are not addressable from a
+static token table because the damage happens at the boundary between two tokens. They are handled
+by the per-step [script lock](SCRIPT_LOCK.md), which bans a token of the other script when it would
+continue the current word without a space.

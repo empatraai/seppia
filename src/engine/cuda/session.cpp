@@ -36,7 +36,9 @@ models::RuntimeConfig make_runtime_config(const ResolvedOptions& resolved, const
     cfg.vision_path = resolved.options.vision_path;
     cfg.ple_path = resolved.options.ple_path;
     cfg.logit_bias_path = resolved.options.logit_bias_path;
+    cfg.langfix_path = resolved.options.langfix_path;
     cfg.loop_path = resolved.options.loop_path;
+    cfg.script_lock_bias = resolved.options.script_lock_bias;
     cfg.loop_passes = resolved.options.loop_passes;
     cfg.vision_disabled = resolved.options.overrides.has_vision.has_value() &&
                           !*resolved.options.overrides.has_vision;

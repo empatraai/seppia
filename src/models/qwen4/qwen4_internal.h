@@ -13,6 +13,7 @@
 #include "models/common/graph.h"
 #include "models/common/model.h"
 #include "models/qwen4/arch.h"
+#include "models/qwen4/langfix.h"
 #include "models/qwen4/ple.h"
 #include "models/qwen4/qwen4_kernels.h"
 #include "models/qwen4/loop.h"
@@ -140,6 +141,12 @@ struct Weights {
     PleHostTable ple_table;
     bool has_ple_table = false;
     bool has_mtp_tensors = false;
+
+    cuda::DeviceBuffer script_first;
+    cuda::DeviceBuffer script_last;
+    cuda::DeviceBuffer script_mixed;
+    float script_lock_bias = 0.0f;
+    bool script_lock = false;
 
     weights::Policy resolved_policy{};
     uint64_t hash = 0;
@@ -428,6 +435,7 @@ class Qwen4Runtime final : public ModelRuntime {
     void emit_decode_full(nn::Ctx& c, int m, bool record_snapshots,
                           bool sparse_qsa = true) const;
     void apply_logit_bias(int rows) const;
+    void apply_langfix(nn::Ctx& c, const __nv_bfloat16* hidden, int rows) const;
     const float* run_decode_impl(int m, bool allow_graph, bool record_snapshots);
     void rollback_recurrent_to(int accepted_idx);
     void seal_step_all_layers(int m) const;
@@ -446,6 +454,7 @@ class Qwen4Runtime final : public ModelRuntime {
     model::GraphCache<GraphKey, std::monostate, 32> graphs_;
     std::vector<int> verify_widths_;
     cuda::DeviceBuffer logit_bias_dev_;
+    std::unique_ptr<Langfix> langfix_;
     std::optional<LoopAdapter> loop_;
     std::vector<LoopVisit> loop_visits_;
     int loop_rows_ = 0;

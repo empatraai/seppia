@@ -131,6 +131,8 @@ struct EngineFlags {
     std::string vision;
     std::string ple_path;
     std::string logit_bias;
+    std::string langfix;
+    double script_lock = 0.0;
     std::string loop_path;
     int loop_passes = 0;
     std::string layer_policy;

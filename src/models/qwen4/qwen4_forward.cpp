@@ -1,4 +1,5 @@
 #include "models/qwen4/qwen4_internal.h"
+#include "models/qwen4/script_lock.h"
 
 #include "core/cuda/check.h"
 #include "core/host/check.h"
@@ -1722,7 +1723,20 @@ void Qwen4Runtime::emit_decode_full(nn::Ctx& c, int m, bool record_snapshots,
                               nullptr, hc_q8_valid, false, head_taps, num_taps_, last_slot,
                               dummy_q8);
     make_lm_head().forward(c, final_h, {state_->dev_logits, m, model_.vocab_size});
+    apply_langfix(c, final_h.data, m);
     apply_logit_bias(m);
+    if (weights_->script_lock) {
+        script::apply(state_->dev_logits, m, model_.vocab_size, state_->dev_tokens,
+                      static_cast<const std::uint8_t*>(weights_->script_first.data()),
+                      static_cast<const std::uint8_t*>(weights_->script_last.data()),
+                      static_cast<const std::uint8_t*>(weights_->script_mixed.data()),
+                      weights_->script_lock_bias, stream_.get());
+    }
+}
+
+void Qwen4Runtime::apply_langfix(nn::Ctx& c, const __nv_bfloat16* hidden, int rows) const {
+    if (!langfix_ || c.is_measuring() || hidden == nullptr) return;
+    langfix_->apply(hidden, rows, state_->dev_logits, stream_.get());
 }
 
 void Qwen4Runtime::apply_logit_bias(int rows) const {
@@ -1997,6 +2011,7 @@ PrefillResult Qwen4Runtime::prefill(const PrefillRequest& req, draft::Drafter* d
             auto final_h = run_hc_mix(c, weights_->hc_head, last_hc, {}, nullptr, false, false,
                                       nullptr, 0, -1, dummy_q8);
             make_lm_head().forward(c, final_h, {state_->dev_logits, 1, model_.vocab_size});
+            apply_langfix(c, final_h.data, 1);
             apply_logit_bias(1);
         }
 

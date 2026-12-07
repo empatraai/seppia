@@ -1437,7 +1437,10 @@ void run_gemv_bench(const GpuContext& ctx) {
         gemv_case("q8_0 [2048,512]", F::q8_0, 2048, 512, m);
         gemv_case("q8_0 [9216,2048]", F::q8_0, 9216, 2048, m);
         gemv_case("q5_k [12288,2048]", F::q5_k, 12288, 2048, m);
+        gemv_case("q8_0 [248320,2048]", F::q8_0, 248320, 2048, m);
         gemv_case("q6_k [248320,2048]", F::q6_k, 248320, 2048, m);
+        gemv_case("q5_k [248320,2048]", F::q5_k, 248320, 2048, m);
+        gemv_case("q4_k [248320,2048]", F::q4_k, 248320, 2048, m);
         {
             const int rows = 260;
             const int cols = 8192;

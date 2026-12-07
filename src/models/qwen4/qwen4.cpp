@@ -100,6 +100,14 @@ Qwen4Runtime::Qwen4Runtime(const RuntimeConfig& cfg, edit::Plan edit_plan)
         std::fprintf(stderr, "seppia[qwen4]: logit bias: %d banned of %d tokens (%s)\n", banned,
                      model_.vocab_size, cfg_.logit_bias_path->string().c_str());
     }
+    if (cfg_.langfix_path.has_value()) {
+        langfix_ = Langfix::load(*cfg_.langfix_path, stream_.get());
+        SEPPIA_CHECK(langfix_->hidden() == model_.hidden, "qwen4: langfix hidden size mismatch");
+        SEPPIA_CHECK(langfix_->vocab() == model_.vocab_size, "qwen4: langfix vocab size mismatch");
+        std::fprintf(stderr, "seppia[qwen4]: langfix: %d script classes, %d languages (%s)\n",
+                     langfix_->classes(), langfix_->languages(),
+                     cfg_.langfix_path->string().c_str());
+    }
     state_->has_ple = weights_->has_ple_table && model_.ple_layer_idx >= 0 &&
                       model_.ple_layer_idx < model_.num_layers &&
                       weights_->layers[static_cast<std::size_t>(model_.ple_layer_idx)].ple.valid();

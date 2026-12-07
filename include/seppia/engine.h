@@ -138,7 +138,9 @@ struct Options {
     std::optional<std::filesystem::path> vision_path;
     std::optional<std::filesystem::path> ple_path;
     std::optional<std::filesystem::path> logit_bias_path;
+    std::optional<std::filesystem::path> langfix_path;
     std::optional<std::filesystem::path> loop_path;
+    float script_lock_bias = 0.0f;
     int loop_passes = 0;
     int device_index = 0;
     bool use_cuda_graphs = true;

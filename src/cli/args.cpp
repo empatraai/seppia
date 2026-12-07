@@ -483,6 +483,11 @@ void add_engine_flags(ArgParser& ap, EngineFlags& f) {
               "per-token bias table: float32[vocab] or id:value text; values <= -100 ban a token",
               &f.logit_bias);
     ap.alias("--logit-bias-file", "--logit-bias");
+    ap.option("--langfix", "PATH",
+              "language-conditional logit correction (qwen4-langfix v4 .bin)", &f.langfix);
+    ap.advanced_option("--script-lock", "BIAS",
+                       "penalty for continuing a word with a token of the other script",
+                       &f.script_lock);
     ap.option("--device", "N", "CUDA device index (default: 0)", &f.device);
 
     ap.section("advanced engine options");
@@ -519,6 +524,8 @@ Options build_engine_options(const ArgParser& ap, const EngineFlags& f) {
 
     if (!f.model.empty()) opt.model_path = f.model;
     if (ap.given("--logit-bias")) opt.logit_bias_path = f.logit_bias;
+    if (ap.given("--langfix")) opt.langfix_path = f.langfix;
+    if (ap.given("--script-lock")) opt.script_lock_bias = static_cast<float>(f.script_lock);
     if (ap.given("--profile")) {
         opt.preset = parse::named("--profile", f.profile, gpu::k_preset_names);
     }

@@ -154,6 +154,14 @@ Options options_from_env(Options base) {
             base.logit_bias_path = v;
         }
     }
+    if (!base.langfix_path.has_value()) {
+        if (const std::string v = env::str("SEPPIA_LANGFIX"); !v.empty()) {
+            base.langfix_path = v;
+        }
+    }
+    if (const std::string v = env::str("SEPPIA_SCRIPT_LOCK"); !v.empty()) {
+        base.script_lock_bias = parse::number<float>("SEPPIA_SCRIPT_LOCK", v, v);
+    }
     if (const std::string v = env::str("SEPPIA_DEVICE"); !v.empty()) {
         base.device_index = parse::number<int>("SEPPIA_DEVICE", v, v);
     }

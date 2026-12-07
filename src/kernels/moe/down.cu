@@ -855,26 +855,58 @@ void down_impl(const uint16_t* act_bf16, int m, const int32_t* idx, const float*
                     active_tree_mask, ws, facts, use_tree, enable_pdl, stream);
             });
         } else if constexpr (kH == 2048 && kI == 512 && kExperts == 256 &&
-                             std::decay_t<decltype(fmt_tag)>::value ==
-                                 weights::ExpertFormat::q5_k) {
-            if (m == 1 && !env::flag("SEPPIA_MOE_GENERIC").value_or(false) &&
-                !env::flag("SEPPIA_MOE_DOWN_GENERIC").value_or(false)) {
-                dispatch_evict(evict_first, [&](auto evict_c) {
-                    constexpr l2::Evict k_e = std::decay_t<decltype(evict_c)>::value;
-                    CUDA_CHECK(pdl_launch(
-                        moe_down_q5k_m1_kernel<kH, kI, kExperts, k_e>, dim3(kH / 4), dim3(128), 0,
-                        stream, enable_pdl, act_bf16, idx, wts,
-                        static_cast<const uint8_t*>(expert.w2), conv_w, conv_state, out_f32,
-                        conv_hist_f32));
-                });
-            } else {
-                dispatch_bool(use_tree, [&](auto tree_c) {
-                    launch_down_generic<kH, kI, kExperts, weights::ExpertFormat::q5_k,
-                                        std::decay_t<decltype(tree_c)>::value>(
-                        act_bf16, m, idx, wts, expert, conv_w, conv_state, out_f32, conv_hist_f32,
-                        active_tree_mask, ws, use_split, enable_pdl, stream);
-                });
-            }
+                             (std::decay_t<decltype(fmt_tag)>::value ==
+                                  weights::ExpertFormat::q5_k ||
+                              std::decay_t<decltype(fmt_tag)>::value ==
+                                  weights::ExpertFormat::q6_k)) {
+            const bool fast = !env::flag("SEPPIA_MOE_GENERIC").value_or(false) &&
+                              !env::flag("SEPPIA_MOE_DOWN_GENERIC").value_or(false);
+            const int nslots = m * k_topk;
+            const std::size_t q8_bytes =
+                static_cast<std::size_t>(nslots) * (kI / 32) * sizeof(Q8Block);
+            dispatch_evict(evict_first, [&](auto evict_c) {
+                constexpr l2::Evict k_e = std::decay_t<decltype(evict_c)>::value;
+                if (fast && m == 1) {
+                    if constexpr (std::decay_t<decltype(fmt_tag)>::value ==
+                                  weights::ExpertFormat::q5_k) {
+                        CUDA_CHECK(pdl_launch(
+                            moe_down_q5k_m1_kernel<kH, kI, kExperts, k_e>, dim3(kH / 4),
+                            dim3(128), 0, stream, enable_pdl, act_bf16, idx, wts,
+                            static_cast<const uint8_t*>(expert.w2), conv_w, conv_state, out_f32,
+                            conv_hist_f32));
+                    } else {
+                        CUDA_CHECK(pdl_launch(
+                            moe_down_q6k_m1_kernel<kH, kI, kExperts, k_e>, dim3(kH / 4),
+                            dim3(128), 0, stream, enable_pdl, act_bf16, idx, wts,
+                            static_cast<const uint8_t*>(expert.w2), conv_w, conv_state, out_f32,
+                            conv_hist_f32));
+                    }
+                } else if (fast && ws.scratch != nullptr && ws.scratch_bytes >= q8_bytes) {
+                    auto* q_act = static_cast<Q8Block*>(ws.scratch);
+                    constexpr bool k_need_sum =
+                        std::decay_t<decltype(fmt_tag)>::value == weights::ExpertFormat::q5_k;
+                    CUDA_CHECK(pdl_launch(quantize_q8_1_global_kernel<kI, k_need_sum>,
+                                          dim3(nslots), dim3(64), 0, stream, enable_pdl, act_bf16,
+                                          nslots, q_act));
+                    dispatch_bool(use_tree, [&](auto tree_c) {
+                        CUDA_CHECK(pdl_launch(
+                            moe_down_k_multi_kernel<kH, kI, kExperts,
+                                                    std::decay_t<decltype(fmt_tag)>::value,
+                                                    std::decay_t<decltype(tree_c)>::value, k_e>,
+                            dim3(kH / 4), dim3(128), 0, stream, enable_pdl, q_act, idx, wts,
+                            static_cast<const uint8_t*>(expert.w2), m, conv_w, conv_state,
+                            out_f32, conv_hist_f32, active_tree_mask));
+                    });
+                } else {
+                    dispatch_bool(use_tree, [&](auto tree_c) {
+                        launch_down_generic<kH, kI, kExperts,
+                                            std::decay_t<decltype(fmt_tag)>::value,
+                                            std::decay_t<decltype(tree_c)>::value>(
+                            act_bf16, m, idx, wts, expert, conv_w, conv_state, out_f32,
+                            conv_hist_f32, active_tree_mask, ws, use_split, enable_pdl, stream);
+                    });
+                }
+            });
         } else if constexpr (kI % expert_block_qk(std::decay_t<decltype(fmt_tag)>::value) == 0) {
             dispatch_bool(use_tree, [&](auto tree_c) {
                 launch_down_generic<kH, kI, kExperts, std::decay_t<decltype(fmt_tag)>::value,

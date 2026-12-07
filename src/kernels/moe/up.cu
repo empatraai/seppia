@@ -1,5 +1,6 @@
 #include "core/cuda/check.h"
 #include "core/host/check.h"
+#include "core/host/os.h"
 #include "kernels/moe/moe_device.cuh"
 
 #include <algorithm>
@@ -455,6 +456,35 @@ void up_impl(const uint16_t* x_bf16, int m, const int32_t* idx, const weights::E
                     }
                 });
             });
+        } else if constexpr (kH == 2048 && kI == 512 && kExperts == 256 &&
+                             std::decay_t<decltype(fmt_tag)>::value ==
+                                 weights::ExpertFormat::q5_k) {
+            const auto* w = static_cast<const uint8_t*>(expert.w13);
+            if (m == 1 && !env::flag("SEPPIA_MOE_GENERIC").value_or(false) &&
+                !env::flag("SEPPIA_MOE_UP_GENERIC").value_or(false)) {
+                dispatch_bool(split, [&](auto split_c) {
+                    dispatch_evict(evict_first, [&](auto evict_c) {
+                        constexpr bool k_sp = std::decay_t<decltype(split_c)>::value;
+                        constexpr l2::Evict k_e = std::decay_t<decltype(evict_c)>::value;
+                        CUDA_CHECK(pdl_launch(
+                            moe_up_q8_m1_fast_kernel<kH, kI, weights::ExpertFormat::q5_k, k_sp,
+                                                     k_softcap, k_e>,
+                            dim3(kI / 16, k_topk), dim3(256), 0, stream, enable_pdl, x_bf16, idx, w,
+                            out_bf16));
+                    });
+                });
+            } else {
+                dispatch_bool(split, [&](auto split_c) {
+                    dispatch_bool(loop, [&](auto loop_c) {
+                        CUDA_CHECK(pdl_launch(
+                            moe_up_generic_kernel<kH, kI, kExperts, weights::ExpertFormat::q5_k,
+                                                  std::decay_t<decltype(split_c)>::value,
+                                                  std::decay_t<decltype(loop_c)>::value, k_softcap>,
+                            grid, dim3(D::k_up_warps * 32), 0, stream, enable_pdl, x_bf16, idx, w,
+                            expert.w13_scale, expert.w13_factor, m, out_bf16));
+                    });
+                });
+            }
         } else if constexpr (kH % expert_block_qk(std::decay_t<decltype(fmt_tag)>::value) == 0) {
             const auto* w = static_cast<const uint8_t*>(expert.w13);
             dispatch_bool(split, [&](auto split_c) {

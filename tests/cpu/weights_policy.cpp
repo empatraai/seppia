@@ -112,10 +112,11 @@ int main() {
         const std::string s = summarize_moe(p);
         SEPPIA_TEST_CHECK(s.starts_with("w130-1:iq4_xs"));
         SEPPIA_TEST_CHECK(s.find("w132-") != std::string::npos);
-        SEPPIA_TEST_CHECK(s.find(":q5_k*") != std::string::npos);
+        SEPPIA_TEST_CHECK(s.find(":q5_k") != std::string::npos);
+        SEPPIA_TEST_CHECK(s.find(":q5_k*") == std::string::npos);
         SEPPIA_TEST_CHECK(s.find("w20-") != std::string::npos);
         SEPPIA_TEST_CHECK(s.find(":q6_k*") != std::string::npos);
-        SEPPIA_TEST_CHECK(s.find("[i8 w13 2/") != std::string::npos);
+        SEPPIA_TEST_CHECK(s.find("[i8 w13 24/24") != std::string::npos);
         SEPPIA_TEST_CHECK(s.find(", w2 0/") != std::string::npos);
     }
 

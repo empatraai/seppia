@@ -1,5 +1,6 @@
 #include "core/cuda/check.h"
 #include "core/host/check.h"
+#include "core/host/os.h"
 #include "kernels/moe/moe_device.cuh"
 
 #include <algorithm>
@@ -853,6 +854,27 @@ void down_impl(const uint16_t* act_bf16, int m, const int32_t* idx, const float*
                     act_bf16, m, idx, wts, expert, conv_w, conv_state, out_f32, conv_hist_f32,
                     active_tree_mask, ws, facts, use_tree, enable_pdl, stream);
             });
+        } else if constexpr (kH == 2048 && kI == 512 && kExperts == 256 &&
+                             std::decay_t<decltype(fmt_tag)>::value ==
+                                 weights::ExpertFormat::q5_k) {
+            if (m == 1 && !env::flag("SEPPIA_MOE_GENERIC").value_or(false) &&
+                !env::flag("SEPPIA_MOE_DOWN_GENERIC").value_or(false)) {
+                dispatch_evict(evict_first, [&](auto evict_c) {
+                    constexpr l2::Evict k_e = std::decay_t<decltype(evict_c)>::value;
+                    CUDA_CHECK(pdl_launch(
+                        moe_down_q5k_m1_kernel<kH, kI, kExperts, k_e>, dim3(kH / 4), dim3(128), 0,
+                        stream, enable_pdl, act_bf16, idx, wts,
+                        static_cast<const uint8_t*>(expert.w2), conv_w, conv_state, out_f32,
+                        conv_hist_f32));
+                });
+            } else {
+                dispatch_bool(use_tree, [&](auto tree_c) {
+                    launch_down_generic<kH, kI, kExperts, weights::ExpertFormat::q5_k,
+                                        std::decay_t<decltype(tree_c)>::value>(
+                        act_bf16, m, idx, wts, expert, conv_w, conv_state, out_f32, conv_hist_f32,
+                        active_tree_mask, ws, use_split, enable_pdl, stream);
+                });
+            }
         } else if constexpr (kI % expert_block_qk(std::decay_t<decltype(fmt_tag)>::value) == 0) {
             dispatch_bool(use_tree, [&](auto tree_c) {
                 launch_down_generic<kH, kI, kExperts, std::decay_t<decltype(fmt_tag)>::value,

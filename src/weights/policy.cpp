@@ -70,7 +70,8 @@ void append_runs(std::string& out, std::string_view prefix,
 }
 
 bool expert_int8_path(ExpertFormat fmt) noexcept {
-    return fmt == ExpertFormat::iq4_xs || fmt == ExpertFormat::q4_k;
+    return fmt == ExpertFormat::iq4_xs || fmt == ExpertFormat::q4_k ||
+           fmt == ExpertFormat::q5_k;
 }
 
 void append_expert_runs(std::string& out, std::string_view prefix,

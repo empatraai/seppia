@@ -643,8 +643,29 @@ moe_host::Plan plan_moe_residency(const checkpoint::Bundle& bundle, bool is_gguf
         moe_host::reserve_bytes(non_expert_bytes, kv_est, cfg.enable_spec);
 
     const int min_slots = std::min(experts, kernels::moe::k_max_decode_m * model.top_k);
-    return moe_host::plan(layer_expert_bytes, experts, min_slots, resident_est,
-                          cfg.vram_budget_bytes, cfg.moe_host_bytes);
+    moe_host::Plan plan = moe_host::plan(layer_expert_bytes, experts, min_slots, resident_est,
+                                         cfg.vram_budget_bytes, cfg.moe_host_bytes);
+    if (const auto cap = env::integer("SEPPIA_MOE_SLOTS"); cap.has_value() && *cap > 0) {
+        const int slots_cap = std::min(*cap, experts);
+        plan.host_bytes = 0;
+        plan.host_layers = 0;
+        plan.cache_layers = 0;
+        for (std::size_t i = 0; i < layer_expert_bytes.size(); ++i) {
+            const std::size_t b = layer_expert_bytes[i];
+            if (b == 0) continue;
+            plan.slots[i] = std::min<int>(plan.slots[i], slots_cap);
+            const std::size_t slot_bytes = (b + static_cast<std::size_t>(experts) - 1) /
+                                           static_cast<std::size_t>(experts);
+            const std::size_t pool = static_cast<std::size_t>(plan.slots[i]) * slot_bytes;
+            plan.host_bytes += b > pool ? b - pool : 0;
+            if (plan.slots[i] == 0) {
+                ++plan.host_layers;
+            } else {
+                ++plan.cache_layers;
+            }
+        }
+    }
+    return plan;
 }
 
 std::size_t pinned_bytes(const std::vector<cuda::PinnedHost>& pool, const void* dev) noexcept {
@@ -754,7 +775,13 @@ std::unique_ptr<Weights> load_weights(const RuntimeConfig& cfg, const ModelConfi
     }
 
     auto w = std::make_unique<Weights>();
-    w->heap.reserve(std::size_t{20} << 30);
+    std::size_t free_vram = 0;
+    std::size_t total_vram = 0;
+    CUDA_CHECK(cudaMemGetInfo(&free_vram, &total_vram));
+    constexpr std::size_t k_heap_headroom = std::size_t{2} << 30;
+    const std::size_t heap_bytes =
+        free_vram > k_heap_headroom ? free_vram - k_heap_headroom : free_vram / 2;
+    w->heap.reserve(std::max<std::size_t>(heap_bytes, std::size_t{4} << 30));
 
     weights::DenseFormat dense_fmt = cfg.profile.precision.dense;
     if (dense_fmt == weights::DenseFormat::fp8 && !cfg.facts.has_fp8) {

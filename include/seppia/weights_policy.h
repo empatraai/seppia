@@ -43,6 +43,7 @@ LayerOverrides parse_overrides(std::string_view spec,
 Policy resolve(DenseFormat base_dense, bool is_embed_host, const LayerOverrides& overrides,
                const ModelConfig& cfg = ModelConfig::inkling2_mini());
 std::string summarize(const Policy& policy);
+std::string summarize_moe(const Policy& policy);
 uint64_t hash(const Policy& policy) noexcept;
 
 }  // namespace seppia::weights

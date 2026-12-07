@@ -7,6 +7,7 @@
 #include "core/host/check.h"
 #include "core/host/checkpoint.h"
 #include "core/host/convert.h"
+#include "core/host/log.h"
 #include "core/host/math.h"
 #include "core/host/perf.h"
 #include "kernels/dense/dense.h"
@@ -729,6 +730,28 @@ std::unique_ptr<Weights> load_weights(const RuntimeConfig& cfg, const ModelConfi
     }
     checkpoint::Bundle bundle(cfg.model_path, extra);
     cuda::Uploader uploader;
+
+    if (const gguf::File* g = bundle.gguf()) {
+        const auto quantized_by = g->kv_string("general.quantized_by");
+        const auto method = g->kv_string("macaq.method");
+        const auto file_type = g->kv_u64("general.file_type");
+        if (quantized_by || method || file_type) {
+            std::string msg = "gguf: quantized";
+            if (quantized_by) {
+                msg += " by=";
+                msg += *quantized_by;
+            }
+            if (method) {
+                msg += " method=";
+                msg += *method;
+            }
+            if (file_type) {
+                msg += " file_type=";
+                msg += std::to_string(*file_type);
+            }
+            log::info(msg);
+        }
+    }
 
     auto w = std::make_unique<Weights>();
     w->heap.reserve(std::size_t{20} << 30);

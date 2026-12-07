@@ -2,6 +2,7 @@
 
 #include "core/cuda/check.h"
 #include "core/host/math.h"
+#include "core/host/log.h"
 #include "core/host/parse.h"
 #include "core/host/perf.h"
 #include "engine/cuda/session.h"
@@ -224,6 +225,7 @@ class LiveEngine final : public Engine {
         st.ready_s = seconds_since(t_start);
         st.precision_name = gpu::describe(precision);
         st.dense_summary = weights::summarize(resolved_policy);
+        st.moe_summary = weights::summarize_moe(resolved_policy);
         st.kv_format = kv_format_;
         st.kv_bytes = kv::total_bytes(kv_format_, runtime_->max_ctx_tokens(), runtime_->config());
         st.max_ctx_tokens = runtime_->max_ctx_tokens();
@@ -235,6 +237,8 @@ class LiveEngine final : public Engine {
         st.edit_kind = runtime_->edit_plan().kind;
         st.has_vision = runtime_->has_vision();
         st.parking = store_ ? store_->stats() : tier::Stats{};
+
+        log::info("moe experts: " + st.moe_summary);
 
         std::lock_guard lock(stats_mu_);
         cached_stats_ = std::move(st);

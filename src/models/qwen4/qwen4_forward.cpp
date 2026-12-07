@@ -1491,7 +1491,7 @@ void print_moe_cache_stats(const Weights& w, int layers, cudaStream_t stream) {
         if (!t.active() || t.stats == nullptr) continue;
         kernels::moe::cache::Stats st{};
         CUDA_CHECK(cudaMemcpyAsync(&st, t.stats, sizeof(st), cudaMemcpyDeviceToHost, stream));
-        CUDA_CHECK(cudaStreamSynchronize(stream));
+        cuda::sync_download(stream);
         hits += st.hits;
         misses += st.misses;
         ++active;

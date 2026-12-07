@@ -526,6 +526,7 @@ Json stats_json(const LiveStats& s, const SchedulerStats& q) {
         {"ready_s", s.ready_s},
         {"precision", s.precision_name},
         {"dense", s.dense_summary},
+        {"moe", s.moe_summary},
         {"kv",
          {{"format", std::string(kv::name_of(s.kv_format))},
           {"bytes", s.kv_bytes},

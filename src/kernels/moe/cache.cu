@@ -343,7 +343,7 @@ void fetch_jobs(const Table& t, Stream stream) {
     CUDA_CHECK(cudaMemcpyAsync(m.expert, t.job_expert,
                                static_cast<std::size_t>(n) * sizeof(int32_t),
                                cudaMemcpyDeviceToHost, stream));
-    CUDA_CHECK(cudaStreamSynchronize(stream));
+    cuda::sync_download(stream);
 }
 
 void fill_copy(const Table& t, int plane_lo, int plane_hi, Stream stream) {

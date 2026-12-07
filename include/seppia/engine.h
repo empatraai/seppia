@@ -117,6 +117,7 @@ struct LiveStats {
     double ready_s = 0.0;
     std::string precision_name;
     std::string dense_summary;
+    std::string moe_summary;
     kv::Format kv_format = kv::Format::int8;
     std::size_t kv_bytes = 0;
     int max_ctx_tokens = 0;

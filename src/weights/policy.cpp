@@ -69,6 +69,34 @@ void append_runs(std::string& out, std::string_view prefix,
     }
 }
 
+bool expert_int8_path(ExpertFormat fmt) noexcept {
+    return fmt == ExpertFormat::iq4_xs || fmt == ExpertFormat::q4_k;
+}
+
+void append_expert_runs(std::string& out, std::string_view prefix,
+                        const std::vector<ExpertFormat>& formats) {
+    const int n = static_cast<int>(formats.size());
+    int i = 0;
+    while (i < n) {
+        int j = i + 1;
+        while (j < n &&
+               formats[static_cast<std::size_t>(j)] == formats[static_cast<std::size_t>(i)]) {
+            ++j;
+        }
+        if (!out.empty()) out.push_back(',');
+        out.append(prefix);
+        out.append(std::to_string(i));
+        if (j - 1 > i) {
+            out.push_back('-');
+            out.append(std::to_string(j - 1));
+        }
+        out.push_back(':');
+        out.append(name_of(formats[static_cast<std::size_t>(i)]));
+        if (!expert_int8_path(formats[static_cast<std::size_t>(i)])) out.push_back('*');
+        i = j;
+    }
+}
+
 }  // namespace
 
 LayerOverrides parse_overrides(std::string_view spec, const ModelConfig& cfg) {
@@ -191,6 +219,27 @@ std::string summarize(const Policy& policy) {
         out.append(",embed:");
         out.append(name_of(policy.embed));
     }
+    return out;
+}
+
+std::string summarize_moe(const Policy& policy) {
+    std::string out;
+    append_expert_runs(out, "w13", policy.w13_expert);
+    append_expert_runs(out, "w2", policy.w2_expert);
+    const auto fast = [](const std::vector<ExpertFormat>& formats) {
+        int n = 0;
+        for (ExpertFormat f : formats) n += expert_int8_path(f) ? 1 : 0;
+        return n;
+    };
+    out.append(" [i8 w13 ");
+    out.append(std::to_string(fast(policy.w13_expert)));
+    out.push_back('/');
+    out.append(std::to_string(policy.w13_expert.size()));
+    out.append(", w2 ");
+    out.append(std::to_string(fast(policy.w2_expert)));
+    out.push_back('/');
+    out.append(std::to_string(policy.w2_expert.size()));
+    out.push_back(']');
     return out;
 }
 

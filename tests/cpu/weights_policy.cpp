@@ -101,5 +101,23 @@ int main() {
         SEPPIA_TEST_THROWS((void)parse_overrides("L32:bf16", llama32);, std::invalid_argument);
     }
 
+    {
+        Policy p = resolve(DenseFormat::int8, false, parse_overrides("   "));
+        const int n = p.num_layers();
+        for (int i = 0; i < n; ++i) {
+            p.w13_expert[static_cast<std::size_t>(i)] =
+                i < 2 ? ExpertFormat::iq4_xs : ExpertFormat::q5_k;
+            p.w2_expert[static_cast<std::size_t>(i)] = ExpertFormat::q6_k;
+        }
+        const std::string s = summarize_moe(p);
+        SEPPIA_TEST_CHECK(s.starts_with("w130-1:iq4_xs"));
+        SEPPIA_TEST_CHECK(s.find("w132-") != std::string::npos);
+        SEPPIA_TEST_CHECK(s.find(":q5_k*") != std::string::npos);
+        SEPPIA_TEST_CHECK(s.find("w20-") != std::string::npos);
+        SEPPIA_TEST_CHECK(s.find(":q6_k*") != std::string::npos);
+        SEPPIA_TEST_CHECK(s.find("[i8 w13 2/") != std::string::npos);
+        SEPPIA_TEST_CHECK(s.find(", w2 0/") != std::string::npos);
+    }
+
     });
 }

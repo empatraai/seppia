@@ -244,7 +244,7 @@ Every `sm_86` and `sm_89` kernel is verified at zero register spills (`STACK:0 L
 
 CLI subcommands: `seppia serve`, `seppia bench`, `seppia validate`, `seppia warmup`, `seppia suffix-build`, and `seppia doctor`. Run `seppia <cmd> --help` for quantization, KV parking, NVMe spill, and vision streaming flags.
 
-Docs: [Architecture Design](DESIGN.md) · [Module Map](docs/MODULES.md) · [SealKV Benchmarks](docs/sealkv.md) · [Roofline Ceilings](docs/ceilings.md) · [Perf Engineering](docs/PERF_ENGINEERING.md) · [Coding Style](docs/CODING_STYLE.md)
+Docs: [Architecture Design](DESIGN.md) · [Module Map](docs/MODULES.md) · [SealKV Benchmarks](docs/sealkv.md) · [Roofline Ceilings](docs/ceilings.md) · [Perf Engineering](docs/PERF_ENGINEERING.md) · [Logit Bias Guard](docs/LOGIT_BIAS.md) · [Coding Style](docs/CODING_STYLE.md)
 
 ---
 

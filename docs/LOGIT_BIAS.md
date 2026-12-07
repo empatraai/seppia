@@ -40,7 +40,9 @@ python3 tools/qwen4_lang_guard.py --gguf macaq-q4km.gguf --out guard_ru --script
 ```
 
 `--scripts` accepts `han`, `kana`, `hangul`, `bopomofo`, `punct`, or a comma-separated combination.
-The default `han` bans 55,659 of the 248,320 Qwen4 tokens (993 KiB). The outputs are `guard_ru.f32`
+The default `han` bans 55,659 of the 248,320 Qwen4 tokens (993 KiB). The stricter Russian-only profile
+`--scripts han,kana,hangul,punct` bans 66,539 tokens (55,046 Han, 4,192 kana, 7,074 Hangul, 227 CJK
+punctuation); no Cyrillic or ASCII token is touched. The outputs are `guard_ru.f32`
 for the engine, `guard_ru.txt` for clients that send an id list, and `guard_ru.json` with the counts
 and sample tokens.
 

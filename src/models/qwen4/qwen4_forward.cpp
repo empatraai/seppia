@@ -1722,6 +1722,13 @@ void Qwen4Runtime::emit_decode_full(nn::Ctx& c, int m, bool record_snapshots,
                               nullptr, hc_q8_valid, false, head_taps, num_taps_, last_slot,
                               dummy_q8);
     make_lm_head().forward(c, final_h, {state_->dev_logits, m, model_.vocab_size});
+    apply_logit_bias(m);
+}
+
+void Qwen4Runtime::apply_logit_bias(int rows) const {
+    if (!logit_bias_dev_) return;
+    kernels::head::add_bias(state_->dev_logits, rows, model_.vocab_size, model_.vocab_size,
+                            static_cast<const float*>(logit_bias_dev_.data()), stream_.get());
 }
 
 const float* Qwen4Runtime::run_decode_impl(int m, bool allow_graph, bool record_snapshots) {
@@ -1990,6 +1997,7 @@ PrefillResult Qwen4Runtime::prefill(const PrefillRequest& req, draft::Drafter* d
             auto final_h = run_hc_mix(c, weights_->hc_head, last_hc, {}, nullptr, false, false,
                                       nullptr, 0, -1, dummy_q8);
             make_lm_head().forward(c, final_h, {state_->dev_logits, 1, model_.vocab_size});
+            apply_logit_bias(1);
         }
 
         if (active_drafter != nullptr) {

@@ -131,6 +131,9 @@ void sample(const float* logits, int rows, int vocab, int64_t logits_stride_elem
 
 void uniform(int n, SamplerRng& rng, float* out, Stream stream);
 
+void add_bias(float* logits, int rows, int vocab, int64_t logits_stride_elems, const float* bias,
+              Stream stream);
+
 void verify_accept(const float* target_logits, int m, int vocab, int64_t target_stride_elems,
                    const draft::Proposal& proposal, const SamplingParams& params, SamplerRng& rng,
                    const VerifyScratch& scratch, AcceptResult* out, const Workspace& ws,

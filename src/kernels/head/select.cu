@@ -19,6 +19,20 @@ __host__ __device__ __forceinline__ int residual_blocks(int vocab) {
     return (vocab + k_res_span - 1) / k_res_span;
 }
 
+constexpr int k_bias_threads = 256;
+constexpr int k_bias_max_blocks = 1024;
+
+__global__ void add_bias_kernel(float* __restrict__ logits, int vocab, int64_t stride,
+                                const float* __restrict__ bias) {
+    float* row = logits + static_cast<int64_t>(blockIdx.y) * stride;
+    const int step = static_cast<int>(gridDim.x) * k_bias_threads;
+    for (int i = static_cast<int>(blockIdx.x) * k_bias_threads + static_cast<int>(threadIdx.x);
+         i < vocab; i += step) {
+        const float b = __ldg(bias + i);
+        if (b != 0.0f) row[i] += b;
+    }
+}
+
 __global__ void __launch_bounds__(k_block)
 argmax_single_cta_kernel(const float* __restrict__ logits, int vocab, int64_t stride,
                          int32_t* __restrict__ out) {
@@ -274,6 +288,18 @@ void uniform(int n, SamplerRng& rng, float* out, Stream stream) {
     if (n == 0) return;
     uniform_kernel<<<static_cast<unsigned>((n + 255) / 256), 256, 0, stream>>>(
         n, rng.seed, rng.counter++, out);
+    CUDA_CHECK(cudaGetLastError());
+}
+
+void add_bias(float* logits, int rows, int vocab, int64_t logits_stride_elems, const float* bias,
+              Stream stream) {
+    SEPPIA_CHECK(rows >= 0 && vocab > 0 && logits_stride_elems >= vocab,
+                 "head::add_bias: invalid dimensions");
+    if (rows == 0) return;
+    SEPPIA_CHECK(logits != nullptr && bias != nullptr, "head::add_bias: null pointer");
+    const int blocks = std::min((vocab + k_bias_threads - 1) / k_bias_threads, k_bias_max_blocks);
+    add_bias_kernel<<<dim3(static_cast<unsigned>(blocks), static_cast<unsigned>(rows)),
+                      k_bias_threads, 0, stream>>>(logits, vocab, logits_stride_elems, bias);
     CUDA_CHECK(cudaGetLastError());
 }
 

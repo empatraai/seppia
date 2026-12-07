@@ -479,6 +479,10 @@ void add_engine_flags(ArgParser& ap, EngineFlags& f) {
     ap.alias("--kv-disk-dir", "--kv-disk");
     ap.option("--kv-disk-budget", "SIZE", "NVMe KV parking budget (default: 16gb with --kv-disk)",
               &f.kv_disk_budget);
+    ap.option("--logit-bias", "PATH",
+              "per-token bias table: float32[vocab] or id:value text; values <= -100 ban a token",
+              &f.logit_bias);
+    ap.alias("--logit-bias-file", "--logit-bias");
     ap.option("--device", "N", "CUDA device index (default: 0)", &f.device);
 
     ap.section("advanced engine options");
@@ -514,6 +518,7 @@ Options build_engine_options(const ArgParser& ap, const EngineFlags& f) {
     Options opt = options_from_env();
 
     if (!f.model.empty()) opt.model_path = f.model;
+    if (ap.given("--logit-bias")) opt.logit_bias_path = f.logit_bias;
     if (ap.given("--profile")) {
         opt.preset = parse::named("--profile", f.profile, gpu::k_preset_names);
     }

@@ -149,6 +149,11 @@ Options options_from_env(Options base) {
     if (!base.ple_path.has_value()) {
         if (const std::string v = env::str("SEPPIA_PLE_PATH"); !v.empty()) base.ple_path = v;
     }
+    if (!base.logit_bias_path.has_value()) {
+        if (const std::string v = env::str("SEPPIA_LOGIT_BIAS_FILE"); !v.empty()) {
+            base.logit_bias_path = v;
+        }
+    }
     if (const std::string v = env::str("SEPPIA_DEVICE"); !v.empty()) {
         base.device_index = parse::number<int>("SEPPIA_DEVICE", v, v);
     }

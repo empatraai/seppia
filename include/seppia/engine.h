@@ -136,6 +136,7 @@ struct Options {
     std::filesystem::path model_path;
     std::optional<std::filesystem::path> vision_path;
     std::optional<std::filesystem::path> ple_path;
+    std::optional<std::filesystem::path> logit_bias_path;
     std::optional<std::filesystem::path> loop_path;
     int loop_passes = 0;
     int device_index = 0;

@@ -30,7 +30,7 @@ struct JobBatch {
 class Job {
   public:
     Job(std::vector<int32_t>&& prompt_ids, int max_new_tokens, Sampling sampling,
-        std::vector<PromptImage>&& images = {}, int priority = 0, uint64_t affinity = 0);
+        std::vector<PromptImage>&& images = {}, int priority = 2, uint64_t affinity = 0);
 
     Job(const Job&) = delete;
     Job& operator=(const Job&) = delete;
@@ -73,6 +73,7 @@ class Job {
 
 struct SchedulerStats {
     int waiting = 0;
+    int waiting_low_priority = 0;
     bool running = false;
     int max_queue = 0;
     int active = 0;

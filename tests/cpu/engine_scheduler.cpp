@@ -334,6 +334,66 @@ void test_priority_order() {
 }
 
 
+void test_priority_reserve() {
+    std::mutex gate_mu;
+    std::condition_variable gate_cv;
+    bool started = false;
+    bool release = false;
+
+    FakeConfig cfg;
+    cfg.responder = [&](const Prompt& p) {
+        const int32_t tag = p.ids.empty() ? -1 : p.ids[0];
+        if (tag == 1) {
+            std::unique_lock lk(gate_mu);
+            started = true;
+            gate_cv.notify_all();
+            gate_cv.wait(lk, [&] { return release; });
+        }
+        return std::vector<int32_t>{tag * 10, 999};
+    };
+
+    FakeEngine engine(std::move(cfg));
+    Scheduler sched(engine, {999}, 4);
+
+    auto blocker = std::make_shared<Job>(std::vector<int32_t>{1}, 8, Sampling{},
+                                         std::vector<PromptImage>{}, 2);
+    SEPPIA_TEST_CHECK(sched.submit(blocker));
+    {
+        std::unique_lock lk(gate_mu);
+        gate_cv.wait(lk, [&] { return started; });
+    }
+
+    auto low1 = std::make_shared<Job>(std::vector<int32_t>{2}, 8, Sampling{},
+                                      std::vector<PromptImage>{}, 1);
+    auto low2 = std::make_shared<Job>(std::vector<int32_t>{3}, 8, Sampling{},
+                                      std::vector<PromptImage>{}, 1);
+    auto low3 = std::make_shared<Job>(std::vector<int32_t>{4}, 8, Sampling{},
+                                      std::vector<PromptImage>{}, 1);
+    SEPPIA_TEST_CHECK(sched.submit(low1));
+    SEPPIA_TEST_CHECK(sched.submit(low2));
+    SEPPIA_TEST_CHECK(!sched.submit(low3));
+
+    auto high = std::make_shared<Job>(std::vector<int32_t>{5}, 8, Sampling{},
+                                      std::vector<PromptImage>{}, 3);
+    SEPPIA_TEST_CHECK(sched.submit(high));
+
+    const SchedulerStats st = sched.stats();
+    SEPPIA_TEST_EQ(st.waiting, 3);
+    SEPPIA_TEST_EQ(st.waiting_low_priority, 2);
+
+    {
+        std::lock_guard lk(gate_mu);
+        release = true;
+    }
+    gate_cv.notify_all();
+
+    (void)drain_job(*blocker);
+    (void)drain_job(*low1);
+    (void)drain_job(*low2);
+    (void)drain_job(*high);
+}
+
+
 void test_affinity_keeps_conversation_on_slot() {
     FakeConfig cfg;
     cfg.slots = 4;
@@ -374,6 +434,7 @@ int main() {
         test_slots_cancel_one_keeps_other();
         test_slots_close_fails_running();
         test_priority_order();
+        test_priority_reserve();
         test_affinity_keeps_conversation_on_slot();
     });
 }

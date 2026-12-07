@@ -147,7 +147,12 @@ bool Scheduler::submit(std::shared_ptr<Job> job) {
         std::lock_guard lock(mu_);
         const int busy = capacity_ > 1 ? busy_slots() : (active_ != nullptr ? 1 : 0);
         const int in_flight = static_cast<int>(waiting_.size()) + busy;
-        if (closed_ || in_flight >= capacity_ + max_queue_) return false;
+        // Keep the tail of the queue for interactive work: subagent and batch jobs
+        // cannot occupy the last slots, so a swarm flood still leaves room for a
+        // foreground request instead of answering 503.
+        const int reserve = std::min(4, max_queue_ / 2);
+        const int limit = capacity_ + max_queue_ - (job->priority <= 1 ? reserve : 0);
+        if (closed_ || in_flight >= limit) return false;
         waiting_.push_back(std::move(job));
     }
     cv_.notify_all();
@@ -184,8 +189,13 @@ Scheduler::Slot* Scheduler::free_slot_for(uint64_t affinity) {
 SchedulerStats Scheduler::stats() const {
     std::lock_guard lock(mu_);
     const int busy = capacity_ > 1 ? busy_slots() : (active_ != nullptr ? 1 : 0);
+    int low = 0;
+    for (const auto& job : waiting_) {
+        if (job->priority <= 1) ++low;
+    }
     return SchedulerStats{
         static_cast<int>(waiting_.size()),
+        low,
         busy > 0,
         max_queue_,
         busy,

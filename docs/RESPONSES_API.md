@@ -102,3 +102,28 @@ response.completed | response.failed
   if the downstream contract is strict.
 - Chat Completions stays unchanged; both APIs share the same KV cache, so mixing them in one
   conversation keeps prefix reuse.
+## Agent swarms and subagents
+
+The Responses API is the intended interface for orchestrators that spawn several subagents
+against one box. Three request fields and two headers control admission:
+
+| Knob | Where | Meaning |
+| --- | --- | --- |
+| `metadata.priority` | body | Rank `0..3`, strongest source. `3` interactive, `2` normal, `1` subagent, `0` batch. |
+| `service_tier` | body | OpenAI-compatible fallback: `priority` → 3, `default`/`auto` → 2, `flex` → 1. |
+| `x-seppia-priority` | header | Same ranks for proxies that cannot rewrite the body. |
+| `prompt_cache_key` | body | Conversation key for KV affinity, same as OpenAI's field. |
+| `x-seppia-session` | header | Conversation key for KV affinity; overrides `prompt_cache_key`. |
+
+`background: true` requests run at rank 1 unless a stronger source says otherwise. Rank does
+not change results, only queue order: higher ranks are admitted first, lower ranks age in at
+`+1` per 10 s so they never starve, and ranks `<= 1` cannot fill the last
+`min(4, max_queue / 2)` queue places — an interactive request still gets in while a subagent
+flood drains. When the queue is full the API answers `503` with `Retry-After: 1`; retry the
+same body.
+
+Affinity matters for tool loops: with `previous_response_id` the server reuses the stored
+conversation key, so every turn of one agent lands on the slot that already holds its KV
+prefix and reports `usage.input_tokens_details.cached_tokens` instead of re-prefilling the
+history. Without any key the engine still reuses the most recent checkpoint when the prefix
+matches, but interleaved conversations of different agents evict each other.

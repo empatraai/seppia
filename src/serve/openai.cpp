@@ -556,6 +556,7 @@ Json stats_json(const LiveStats& s, const SchedulerStats& q) {
         {"queue",
          {{"running", q.running},
           {"waiting", q.waiting},
+          {"waiting_low_priority", q.waiting_low_priority},
           {"max_queue", q.max_queue},
           {"active", q.active},
           {"capacity", q.capacity}}},

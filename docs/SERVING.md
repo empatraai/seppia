@@ -102,25 +102,34 @@ what makes 8+ slots cheap at long context.
 ## 5. Agent swarms and subagents
 
 A swarm differs from chat traffic: many short requests, a shared system prompt and tool
-schema, and every tool round-trip resends the whole conversation. Three mechanisms target it.
+schema, and every tool round-trip resends the whole conversation. Four mechanisms target it.
 
-**Priorities.** `x-seppia-priority: 0..3` on any endpoint, or `metadata.priority` in
-`/v1/responses`. Suggested mapping: `3` interactive user, `2` normal, `1` subagent, `0`
-background. Admission picks the highest rank first, with `+1` rank per 10 s of waiting capped
-at `+3`, so a background flood ages into service instead of starving.
+**Priorities.** Ranks are `3` interactive, `2` normal (the default for every request),
+`1` subagent / `background: true`, `0` batch. Sources, strongest first: `metadata.priority`
+in the body, the `x-seppia-priority: 0..3` header, then OpenAI's `service_tier`
+(`priority` → 3, `default`/`auto` → 2, `flex` → 1). Admission picks the highest rank first,
+with `+1` rank per 10 s of waiting capped at `+3`, so background work ages into service
+instead of starving.
 
-**Conversation affinity.** `x-seppia-session: <id>` (any string; `user` in the body works
-too, and `/v1/responses` uses `previous_response_id` automatically). The hash is used to bind
-the request to the slot that last served that conversation, so a follow-up lands on its own
-KV state and reports `reuse=extend` instead of re-prefilling the history. Without affinity a
-swarm re-prefills the full prompt on every tool turn — with 8 subagents at 20k tokens that is
-the dominant cost. Slots keep their affinity until another conversation needs the slot; fresh
-slots are preferred over evicting an idle conversation.
+**Conversation affinity.** `x-seppia-session: <id>` (any string), `user`, or OpenAI's
+`prompt_cache_key` in the body; `/v1/responses` additionally chains `previous_response_id`
+through the stored response, so a whole tool loop keeps one affinity even when every turn
+carries a fresh response id. The hash binds the request to the slot that last served that
+conversation, so a follow-up lands on its own KV state and reports `reuse=extend` instead of
+re-prefilling the history. Without affinity a swarm re-prefills the full prompt on every tool
+turn — with 8 subagents at 20k tokens that is the dominant cost. Slots keep their affinity
+until another conversation needs the slot; fresh slots are preferred over evicting an idle
+conversation.
 
-**Queue sizing.** Admission is `slots + max_queue` in flight, so `--max-queue` should be at
-least the expected swarm width; beyond that the API answers `503` with `Retry-After: 1`.
-Pair with `--min-park-tokens` low enough that the shared system prompt is parked, and keep
-`max_output_tokens` small for subagents — a swarm's output budget is its latency.
+**Queue reserve.** Admission is `slots + max_queue` in flight, but subagent and batch ranks
+(`<= 1`) cannot occupy the last `min(4, max_queue / 2)` places. A swarm flood therefore
+answers `503` with `Retry-After: 1` for its own excess while an interactive request
+still gets in. `/v1/stats` reports `queue.waiting_low_priority` next to `queue.waiting`.
+
+**Queue sizing.** `--max-queue` should be at least the expected swarm width; beyond that the
+API answers `503` with `Retry-After: 1`. Pair with `--min-park-tokens` low enough that the
+shared system prompt is parked, and keep `max_output_tokens` small for subagents — a swarm's
+output budget is its latency.
 
 Per-agent cost model on a 1M/24 GB box: prefix reuse makes turn N cost
 `new_tokens + 1` prefill tokens instead of `history_len`; slot affinity keeps that prefix

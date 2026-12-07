@@ -47,6 +47,7 @@ class ChatService {
     void handle_messages(const httplib::Request& req, httplib::Response& res);
     void handle_count_tokens(const httplib::Request& req, httplib::Response& res);
     Json load_stored_response(const std::string& id);
+    uint64_t stored_affinity(const std::string& id);
     void close();
 
   private:
@@ -58,7 +59,7 @@ class ChatService {
     void run_messages(const httplib::Request& req, httplib::Response& res, ChatRequest request,
                       bool thinking);
     Json load_stored_messages(const std::string& id);
-    void store_response(const std::string& id, Json messages, Json response);
+    void store_response(const std::string& id, Json messages, Json response, uint64_t affinity);
 
     Engine& engine_;
     const text::ChatFormat& fmt_;
@@ -71,6 +72,7 @@ class ChatService {
     struct StoredResponse {
         Json messages;
         Json response;
+        uint64_t affinity = 0;
         std::size_t bytes = 0;
     };
     std::mutex store_mu_;

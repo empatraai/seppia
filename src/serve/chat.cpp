@@ -30,28 +30,58 @@ constexpr auto k_poll_interval = std::chrono::milliseconds(50);
 constexpr auto k_heartbeat_interval = std::chrono::seconds(5);
 constexpr std::string_view k_heartbeat_comment = ": keep-alive\n\n";
 
-int request_priority(const httplib::Request& req) {
+std::optional<int> header_priority(const httplib::Request& req) {
     const std::string raw = req.get_header_value("x-seppia-priority");
-    if (raw.empty()) return 0;
+    if (raw.empty()) return std::nullopt;
     try {
         return std::clamp(std::stoi(raw), 0, 3);
     } catch (const std::exception&) {
-        return 0;
+        return std::nullopt;
     }
 }
 
-uint64_t request_affinity(const httplib::Request& req, const Json& body) {
-    std::string key = req.get_header_value("x-seppia-session");
-    if (key.empty() && body.is_object() && body.contains("user") && body["user"].is_string()) {
-        key = body["user"].get<std::string>();
-    }
-    if (key.empty()) return 0;
+uint64_t affinity_hash(std::string_view key) {
     uint64_t hash = 1469598103934665603ULL;
     for (const unsigned char c : key) {
         hash ^= c;
         hash *= 1099511628211ULL;
     }
     return hash == 0 ? 1 : hash;
+}
+
+uint64_t request_affinity(const httplib::Request& req, const Json& body) {
+    std::string key = req.get_header_value("x-seppia-session");
+    if (key.empty() && body.is_object()) {
+        if (body.contains("user") && body["user"].is_string()) {
+            key = body["user"].get<std::string>();
+        } else if (body.contains("prompt_cache_key") && body["prompt_cache_key"].is_string()) {
+            key = body["prompt_cache_key"].get<std::string>();
+        }
+    }
+    if (key.empty()) return 0;
+    return affinity_hash(key);
+}
+
+// Priority classes: 3 interactive, 2 normal (default), 1 subagent/background, 0 batch.
+// Metadata is the most explicit source, then the proxy header, then service_tier.
+int effective_priority(const httplib::Request& req, const Json& body, bool background) {
+    std::optional<int> rank;
+    if (body.is_object()) {
+        if (body.contains("metadata") && body["metadata"].is_object()) {
+            const Json& meta = body["metadata"];
+            if (meta.contains("priority") && meta["priority"].is_number_integer()) {
+                rank = std::clamp(meta["priority"].get<int>(), 0, 3);
+            }
+        }
+        if (!rank.has_value()) rank = header_priority(req);
+        if (!rank.has_value() && body.is_object() && body.contains("service_tier") &&
+            body["service_tier"].is_string()) {
+            const std::string tier = body["service_tier"].get<std::string>();
+            rank = tier == "priority" ? 3 : tier == "flex" ? 1 : 2;
+        }
+    }
+    if (!rank.has_value()) rank = background ? 1 : 2;
+    return *rank;
 }
 
 struct ClientDisconnected final : std::exception {
@@ -151,6 +181,7 @@ struct ResponsesStream {
     std::shared_ptr<Exchange> x;
     std::atomic<bool> cancelled{false};
     std::atomic<bool> started{false};
+    uint64_t affinity = 0;
     std::string id;
     int64_t created = 0;
     std::string model;
@@ -298,6 +329,7 @@ Json ChatService::health_json() const {
         {"status", "ok"},
         {"model", model_id_},
         {"waiting", st.waiting},
+        {"waiting_low_priority", st.waiting_low_priority},
         {"running", st.running},
         {"max_queue", st.max_queue},
         {"active", st.active},
@@ -330,7 +362,7 @@ void ChatService::handle_completions(const httplib::Request& req, httplib::Respo
         }
         if (!body.is_object()) throw BadRequest("request body must be a JSON object");
         parsed = parse_request(body, fmt_, max_model_len_, sampling_defaults_, image_options_);
-        parsed.priority = request_priority(req);
+        parsed.priority = effective_priority(req, body, false);
         parsed.affinity = request_affinity(req, body);
     } catch (const BadRequest& e) {
         send_error(res, e.status, e.what(), e.param);
@@ -520,14 +552,12 @@ void ChatService::handle_responses(const httplib::Request& req, httplib::Respons
             }
         }
         chat_body["messages"] = messages;
-        parsed.priority = request_priority(req);
+        parsed.priority = effective_priority(req, body, background);
         parsed.affinity = request_affinity(req, body);
-        if (prev != nullptr && prev->is_string()) {
-            parsed.affinity = request_affinity(req, Json{{"user", prev->get<std::string>()}});
-        }
-        if (metadata.is_object() && metadata.contains("priority") &&
-            metadata["priority"].is_number_integer()) {
-            parsed.priority = std::clamp(metadata["priority"].get<int>(), 0, 3);
+        if (prev != nullptr && prev->is_string() && !prev->get<std::string>().empty()) {
+            const std::string prev_id = prev->get<std::string>();
+            const uint64_t chain = stored_affinity(prev_id);
+            if (chain != 0) parsed.affinity = chain;
         }
     } catch (const Json::parse_error& e) {
         send_error(res, 400, std::string("invalid JSON body: ") + e.what());
@@ -635,7 +665,7 @@ void ChatService::run_responses(const httplib::Request& req, httplib::Response& 
         if (store) {
             Json messages = chat_messages;
             messages.push_back(assistant_message(result, parallel));
-            store_response(response_id, std::move(messages), response);
+            store_response(response_id, std::move(messages), response, request.affinity);
         }
         send_json(res, 200, response);
         return;
@@ -650,6 +680,7 @@ void ChatService::run_responses(const httplib::Request& req, httplib::Response& 
     st->store = store;
     st->parallel = parallel;
     st->metadata = std::move(metadata);
+    st->affinity = request.affinity;
     res.set_header("Cache-Control", "no-cache");
     res.set_chunked_content_provider(
         "text/event-stream",
@@ -842,7 +873,7 @@ void ChatService::run_responses(const httplib::Request& req, httplib::Response& 
                         if (st->store) {
                             Json messages = st->chat_messages;
                             messages.push_back(assistant_message(result, st->parallel));
-                            store_response(st->id, std::move(messages), final_response);
+                            store_response(st->id, std::move(messages), final_response, st->affinity);
                         }
                     }
                 } catch (const ClientDisconnected&) {
@@ -888,10 +919,12 @@ void ChatService::start_background(const std::string& id, ChatRequest request, J
                             {"created_at", created},
                             {"status", "in_progress"},
                             {"model", model_id_},
-                            {"output", Json::array()}});
+                            {"output", Json::array()}},
+                       request.affinity);
     }
     std::thread([this, id, job, parser = std::move(parser), chat_messages = std::move(chat_messages),
-                 store, metadata = std::move(metadata), parallel, prompt_tokens, created]() mutable {
+                 store, metadata = std::move(metadata), parallel, prompt_tokens, created,
+                 affinity = request.affinity]() mutable {
         Exchange x(job, std::move(parser), false, false);
         try {
             pump(x, [] { return false; }, [](std::vector<text::Delta>&) {});
@@ -914,7 +947,7 @@ void ChatService::start_background(const std::string& id, ChatRequest request, J
         if (store) {
             Json messages = chat_messages;
             messages.push_back(assistant_message(result, parallel));
-            store_response(id, std::move(messages), response);
+            store_response(id, std::move(messages), response, affinity);
         }
     }).detach();
 }
@@ -934,12 +967,12 @@ void ChatService::handle_messages(const httplib::Request& req, httplib::Response
         const Json* think = body.contains("thinking") ? &body["thinking"] : nullptr;
         thinking = think != nullptr && think->is_object() && think->value("type", "") == "enabled";
         parsed = parse_request(chat_body, fmt_, max_model_len_, sampling_defaults_, image_options_);
-        parsed.priority = request_priority(req);
+        parsed.priority = effective_priority(req, body, false);
         parsed.affinity = request_affinity(req, body);
-        if (body.contains("metadata") && body["metadata"].is_object()) {
+        if (parsed.affinity == 0 && body.contains("metadata") && body["metadata"].is_object()) {
             const Json& meta = body["metadata"];
-            if (meta.contains("priority") && meta["priority"].is_number_integer()) {
-                parsed.priority = std::clamp(meta["priority"].get<int>(), 0, 3);
+            if (meta.contains("user_id") && meta["user_id"].is_string()) {
+                parsed.affinity = affinity_hash(meta["user_id"].get<std::string>());
             }
         }
     } catch (const Json::parse_error& e) {
@@ -1217,18 +1250,25 @@ Json ChatService::load_stored_messages(const std::string& id) {
     return it->second.messages;
 }
 
-void ChatService::store_response(const std::string& id, Json messages, Json response) {
+uint64_t ChatService::stored_affinity(const std::string& id) {
+    std::lock_guard lock(store_mu_);
+    const auto it = store_.find(id);
+    return it == store_.end() ? 0 : it->second.affinity;
+}
+
+void ChatService::store_response(const std::string& id, Json messages, Json response,
+                                 uint64_t affinity) {
     constexpr std::size_t k_max_entries = 32;
     constexpr std::size_t k_max_bytes = 64u * 1024u * 1024u;
+    const std::size_t bytes = messages.dump().size() + response.dump().size();
+    std::lock_guard lock(store_mu_);
     StoredResponse entry;
-    entry.bytes = messages.dump().size() + response.dump().size();
     entry.messages = std::move(messages);
     entry.response = std::move(response);
-    std::lock_guard lock(store_mu_);
-    const auto existing = store_.find(id);
-    if (existing != store_.end()) store_bytes_ -= existing->second.bytes;
-    store_[id] = std::move(entry);
-    store_bytes_ += store_[id].bytes;
+    entry.affinity = affinity;
+    entry.bytes = bytes;
+    store_.insert_or_assign(id, std::move(entry));
+    store_bytes_ += bytes;
     store_order_.push_back(id);
     while ((store_.size() > k_max_entries || store_bytes_ > k_max_bytes) && !store_order_.empty()) {
         const std::string oldest = store_order_.front();

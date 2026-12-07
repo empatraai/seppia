@@ -58,6 +58,9 @@ void fill(const Table& t, int sms, Stream stream);
 // fill_copy calls then only enqueue, so the caller can put the down planes on a second stream
 // and overlap them with the up projection. Both use the copy engine instead of SM loads.
 void fetch_jobs(const Table& t, Stream stream);
-void fill_copy(const Table& t, int plane_lo, int plane_hi, Stream stream);
+void fill_copy(const Table& t, int plane_lo, int plane_hi, int expert_lo, int expert_hi,
+               Stream stream);
+void first_tile_ge(const TileDesc* tiles, const int32_t* tiles_n, int expert, int32_t* out,
+                   Stream stream);
 
 }  // namespace seppia::kernels::moe::cache

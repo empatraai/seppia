@@ -1325,9 +1325,10 @@ wgemm_q8_kernel(const WgemmQ8Args g) {
     const int ne = k_mode == WgemmMode::up ? (2 * g.inter) : g.hidden;
     const int ntiles_n = ne / k_tn;
     const int blk = static_cast<int>(blockIdx.x);
-    const int tile_idx = blk / ntiles_n;
-    const int tiles_n = *g.w.tiles_n;
-    if (tile_idx >= tiles_n) return;
+    const int tile_lo = g.w.tile_lo != nullptr ? *g.w.tile_lo : 0;
+    const int tile_hi = g.w.tile_end != nullptr ? *g.w.tile_end : *g.w.tiles_n;
+    const int tile_idx = tile_lo + blk / ntiles_n;
+    if (tile_idx >= tile_hi) return;
     const TileDesc tile = g.w.tiles[tile_idx];
     const int e = tile.expert;
 

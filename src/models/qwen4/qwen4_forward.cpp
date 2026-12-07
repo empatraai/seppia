@@ -1242,6 +1242,15 @@ cudaEvent_t moe_fill_event() {
     return ev;
 }
 
+cudaEvent_t moe_w13_event() {
+    static cudaEvent_t ev = [] {
+        cudaEvent_t e = nullptr;
+        CUDA_CHECK(cudaEventCreateWithFlags(&e, cudaEventDisableTiming));
+        return e;
+    }();
+    return ev;
+}
+
 }  // namespace
 
 void Qwen4Runtime::run_moe_and_combine(nn::Ctx& c, const LayerWeights& lw,
@@ -1424,14 +1433,19 @@ void Qwen4Runtime::run_moe_and_combine(nn::Ctx& c, const LayerWeights& lw,
         copy_fill && state_->aux_stream && cache.active() && cache.plane_w13_end > 0 &&
         cache.plane_w13_end < cache.plane_count;
 
+    const int split_expert = shape.experts / 2;
     for (int pass = 0; pass < passes; ++pass) {
         auto pass_scope = c.scope();
         kernels::moe::RouteWork pass_work = work;
+        int32_t* split_tile = nullptr;
+        bool split_up = false;
         if (cache.active()) {
             const int max_tiles = kernels::moe::tiles_capacity(tokens, shape);
             auto tiles_ws = c.alloc_ws(static_cast<std::size_t>(max_tiles) *
                                            sizeof(kernels::moe::TileDesc) +
                                        sizeof(int32_t));
+            auto split_buf = c.alloc<int32_t>(1, 1);
+            split_tile = split_buf.data;
             if (!c.is_measuring()) {
                 pass_work.tiles = static_cast<kernels::moe::TileDesc*>(tiles_ws.data);
                 pass_work.tiles_n = reinterpret_cast<int32_t*>(pass_work.tiles + max_tiles);
@@ -1439,22 +1453,61 @@ void Qwen4Runtime::run_moe_and_combine(nn::Ctx& c, const LayerWeights& lw,
                                            pass_work.tiles_n, c.stream);
                 if (copy_fill) {
                     kernels::moe::cache::fetch_jobs(cache, c.stream);
-                    kernels::moe::cache::fill_copy(cache, 0, cache.plane_w13_end, c.stream);
+                    split_up = overlap_fill && split_expert > 0 &&
+                               split_expert < shape.experts &&
+                               kernels::moe::wgemm_q8_supported(
+                                   lw.moe.experts.w13_format, lw.moe.experts.gate_up, true,
+                                   cfg_.facts, shape);
+                    if (split_up) {
+                        kernels::moe::cache::first_tile_ge(pass_work.tiles, pass_work.tiles_n,
+                                                           split_expert, split_tile, c.stream);
+                        kernels::moe::cache::fill_copy(cache, 0, cache.plane_w13_end, 0,
+                                                       split_expert, c.stream);
+                    } else {
+                        kernels::moe::cache::fill_copy(cache, 0, cache.plane_w13_end, 0,
+                                                       shape.experts, c.stream);
+                    }
                 } else {
                     kernels::moe::cache::fill(cache, cfg_.facts.sms, c.stream);
                 }
             }
         }
         if (overlap_fill) {
-            kernels::moe::cache::fill_copy(cache, cache.plane_w13_end, cache.plane_count,
-                                           state_->aux_stream.get());
+            if (split_up) {
+                kernels::moe::cache::fill_copy(cache, 0, cache.plane_w13_end, split_expert,
+                                               shape.experts, state_->aux_stream.get());
+                CUDA_CHECK(cudaEventRecord(moe_w13_event(), state_->aux_stream.get()));
+            }
+            kernels::moe::cache::fill_copy(cache, cache.plane_w13_end, cache.plane_count, 0,
+                                           shape.experts, state_->aux_stream.get());
             CUDA_CHECK(cudaEventRecord(moe_fill_event(), state_->aux_stream.get()));
         }
-        run_moe_prefill_stage(c, lw.moe.experts, lw.moe.experts.w13_format,
-                              lw.moe.experts.gate_up, true, x_u16, tokens, shape.hidden, tokens,
-                              pass_work, act_u16, cfg_.facts, shape,
-                              kernels::moe::wgemm_gate_up_fp8, kernels::moe::wgemm_gate_up_q8,
-                              kernels::moe::wgemm_gate_up_int8, kernels::moe::wgemm_gate_up);
+        if (split_up) {
+            kernels::moe::RouteWork up_first = pass_work;
+            up_first.tile_end = split_tile;
+            run_moe_prefill_stage(c, lw.moe.experts, lw.moe.experts.w13_format,
+                                  lw.moe.experts.gate_up, true, x_u16, tokens, shape.hidden,
+                                  tokens, up_first, act_u16, cfg_.facts, shape,
+                                  kernels::moe::wgemm_gate_up_fp8,
+                                  kernels::moe::wgemm_gate_up_q8,
+                                  kernels::moe::wgemm_gate_up_int8, kernels::moe::wgemm_gate_up);
+            CUDA_CHECK(cudaStreamWaitEvent(c.stream, moe_w13_event()));
+            kernels::moe::RouteWork up_rest = pass_work;
+            up_rest.tile_lo = split_tile;
+            run_moe_prefill_stage(c, lw.moe.experts, lw.moe.experts.w13_format,
+                                  lw.moe.experts.gate_up, true, x_u16, tokens, shape.hidden,
+                                  tokens, up_rest, act_u16, cfg_.facts, shape,
+                                  kernels::moe::wgemm_gate_up_fp8,
+                                  kernels::moe::wgemm_gate_up_q8,
+                                  kernels::moe::wgemm_gate_up_int8, kernels::moe::wgemm_gate_up);
+        } else {
+            run_moe_prefill_stage(c, lw.moe.experts, lw.moe.experts.w13_format,
+                                  lw.moe.experts.gate_up, true, x_u16, tokens, shape.hidden,
+                                  tokens, pass_work, act_u16, cfg_.facts, shape,
+                                  kernels::moe::wgemm_gate_up_fp8,
+                                  kernels::moe::wgemm_gate_up_q8,
+                                  kernels::moe::wgemm_gate_up_int8, kernels::moe::wgemm_gate_up);
+        }
         if (overlap_fill) {
             CUDA_CHECK(cudaStreamWaitEvent(c.stream, moe_fill_event()));
         }

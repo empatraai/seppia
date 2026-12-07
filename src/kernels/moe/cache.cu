@@ -346,7 +346,8 @@ void fetch_jobs(const Table& t, Stream stream) {
     cuda::sync_download(stream);
 }
 
-void fill_copy(const Table& t, int plane_lo, int plane_hi, Stream stream) {
+void fill_copy(const Table& t, int plane_lo, int plane_hi, int expert_lo, int expert_hi,
+               Stream stream) {
     JobMirror& m = job_mirror();
     if (!m.ok || t.plane_count <= 0) return;
     const int lo = plane_lo > 0 ? plane_lo : 0;
@@ -357,6 +358,7 @@ void fill_copy(const Table& t, int plane_lo, int plane_hi, Stream stream) {
     for (int j = 0; j < jobs; ++j) {
         const int slot = m.slot[j];
         const int e = m.expert[j];
+        if (e < expert_lo || e >= expert_hi) continue;
         if (slot < 0 || slot >= t.slots || e < 0 || e >= t.experts) continue;
         for (int p = lo; p < hi; ++p) {
             const Plane& pl = t.planes[static_cast<std::size_t>(p)];
@@ -365,6 +367,29 @@ void fill_copy(const Table& t, int plane_lo, int plane_hi, Stream stream) {
                                        pl.stride_bytes, cudaMemcpyDefault, stream));
         }
     }
+}
+
+__global__ void first_tile_ge_kernel(const TileDesc* __restrict__ tiles,
+                                     const int32_t* __restrict__ tiles_n, int expert,
+                                     int32_t* __restrict__ out) {
+    const int n = *tiles_n;
+    int lo = 0;
+    int hi = n;
+    while (lo < hi) {
+        const int mid = lo + (hi - lo) / 2;
+        if (tiles[mid].expert < expert) {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    *out = lo;
+}
+
+void first_tile_ge(const TileDesc* tiles, const int32_t* tiles_n, int expert, int32_t* out,
+                   Stream stream) {
+    first_tile_ge_kernel<<<1, 1, 0, stream>>>(tiles, tiles_n, expert, out);
+    CUDA_CHECK(cudaGetLastError());
 }
 
 void fill(const Table& t, int sms, Stream stream) {

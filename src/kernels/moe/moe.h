@@ -81,6 +81,8 @@ static_assert(std::is_trivially_copyable_v<TileDesc>);
 struct RouteWork {
     int32_t* counts = nullptr;
     int32_t* tiles_n = nullptr;
+    const int32_t* tile_lo = nullptr;
+    const int32_t* tile_end = nullptr;
     TileDesc* tiles = nullptr;
     int32_t* pair_token = nullptr;
     int32_t* pair_dst = nullptr;

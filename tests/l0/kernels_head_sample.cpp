@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <limits>
 #include <numeric>
 #include <vector>
 #include "models/inkling2/arch.h"
@@ -337,6 +338,39 @@ bool test_verify_accept(const GpuContext& ctx, Rng& rng) {
     return ok;
 }
 
+bool test_add_bias(const GpuContext& ctx) {
+    constexpr int k_v = 64;
+    constexpr int k_stride = 72;
+    constexpr int k_rows = 3;
+    std::vector<float> l(static_cast<std::size_t>(k_rows) * k_stride, 1.0f);
+    for (int r = 0; r < k_rows; ++r) {
+        for (int v = 0; v < k_v; ++v) {
+            l[static_cast<std::size_t>(r) * k_stride + v] = static_cast<float>(v);
+        }
+    }
+    std::vector<float> bias(k_v, 0.0f);
+    bias[5] = -std::numeric_limits<float>::infinity();
+    bias[7] = -2.5f;
+    bias[9] = 1.25f;
+
+    DeviceArray<float> dl(l), db(bias);
+    head::add_bias(dl.get(), k_rows, k_v, k_stride, db.get(), ctx.stream.get());
+    ctx.sync();
+    const auto got = dl.download();
+
+    bool ok = true;
+    for (int r = 0; r < k_rows; ++r) {
+        const std::size_t base = static_cast<std::size_t>(r) * k_stride;
+        ok &= std::isinf(got[base + 5]) && got[base + 5] < 0.0f;
+        ok &= std::fabs(got[base + 7] - 4.5f) < 1e-6f;
+        ok &= std::fabs(got[base + 9] - 10.25f) < 1e-6f;
+        ok &= std::fabs(got[base + 6] - 6.0f) < 1e-6f;
+        ok &= std::fabs(got[base + k_v] - 1.0f) < 1e-6f;
+    }
+    std::printf("%s head::add_bias (rows, stride, -inf ban, finite bias)\n", ok ? "PASS" : "FAIL");
+    return ok;
+}
+
 }  // namespace
 
 int main() {
@@ -348,6 +382,7 @@ int main() {
         ok &= test_argmax(ctx, rng);
         ok &= test_probs_and_softcap(ctx, rng);
         ok &= test_sample_seed_and_uniform(ctx, rng);
+        ok &= test_add_bias(ctx);
         ok &= test_verify_accept(ctx, rng);
         SEPPIA_TEST_CHECK(ok);
     });

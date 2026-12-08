@@ -39,6 +39,8 @@ models::RuntimeConfig make_runtime_config(const ResolvedOptions& resolved, const
     cfg.langfix_path = resolved.options.langfix_path;
     cfg.loop_path = resolved.options.loop_path;
     cfg.script_lock_bias = resolved.options.script_lock_bias;
+    cfg.word_lock_bias = resolved.options.word_lock_bias;
+    cfg.think_end_token = resolved.options.think_end_token;
     cfg.loop_passes = resolved.options.loop_passes;
     cfg.vision_disabled = resolved.options.overrides.has_vision.has_value() &&
                           !*resolved.options.overrides.has_vision;
@@ -230,6 +232,7 @@ void Session::note_decoded(std::span<const int32_t> materialized_tokens, bool dr
     if (!materialized_tokens.empty()) {
         tokens_in_state_.insert(tokens_in_state_.end(), materialized_tokens.begin(),
                                 materialized_tokens.end());
+        runtime_.note_generated(materialized_tokens);
     }
     if (!drafter_synced) drafter_in_step_ = false;
 }

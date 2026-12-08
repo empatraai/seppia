@@ -71,6 +71,60 @@ void token_scripts(std::string_view text, bool& has_cyrillic, bool& has_latin) n
     }
 }
 
+bool first_is_space(std::string_view text) noexcept {
+    if (text.empty()) return false;
+    std::size_t pos = 0;
+    return byte_from_codepoint(read_codepoint(text, pos)) == ' ';
+}
+
+bool first_is_sep(std::string_view text) noexcept {
+    if (text.empty()) return false;
+    std::size_t pos = 0;
+    return byte_from_codepoint(read_codepoint(text, pos)) == '_';
+}
+
+bool only_separators(std::string_view text) noexcept {
+    if (text.empty()) return false;
+    std::size_t pos = 0;
+    bool any = false;
+    while (pos < text.size()) {
+        const std::uint8_t b = byte_from_codepoint(read_codepoint(text, pos));
+        if (b != '_' && b != ' ') return false;
+        any = any || b == '_';
+    }
+    return any;
+}
+
+bool last_is_break(std::string_view text) noexcept {
+    if (text.empty()) return true;
+    std::size_t pos = text.size();
+    const std::uint8_t b0 = byte_from_codepoint(read_last_codepoint(text, pos));
+    if (b0 == ' ' || b0 == '\n' || b0 == '\t' || b0 == '\r' || b0 == '_' || b0 == '-' ||
+        b0 == ':' || b0 == ';')
+        return true;
+    if (pos > 0) {
+        const std::uint8_t b1 = byte_from_codepoint(read_last_codepoint(text, pos));
+        if (pos > 0) {
+            const std::uint8_t b2 = byte_from_codepoint(read_last_codepoint(text, pos));
+            if (b2 == 0xE2 && b1 == 0x80 && (b0 == 0x94 || b0 == 0x93)) return true;
+        }
+    }
+    return false;
+}
+
+std::uint8_t first_letter_class(std::string_view text) noexcept {
+    std::size_t pos = 0;
+    while (pos < text.size()) {
+        const std::uint8_t b = byte_from_codepoint(read_codepoint(text, pos));
+        if (b == ' ' || b == '_') continue;
+        if (b >= 'A' && b <= 'Z') return kLatin;
+        if (b >= 'a' && b <= 'z') return kLatin;
+        if (b == 0xD0 || b == 0xD1) return kCyrillic;
+        if ((b >= '0' && b <= '9') || b == '`' || b == '$' || b == '@') return kOther;
+    }
+    return kOther;
+}
+
 std::uint8_t last_class(std::string_view text) noexcept {
     if (text.empty()) return kOther;
     std::size_t pos = text.size();
@@ -84,20 +138,52 @@ std::uint8_t last_class(std::string_view text) noexcept {
     return kOther;
 }
 
+std::uint8_t first_upper_flag(std::string_view text) noexcept {
+    std::size_t pos = 0;
+    while (pos < text.size()) {
+        const std::uint8_t b = byte_from_codepoint(read_codepoint(text, pos));
+        if (b == ' ' || b == '_') continue;
+        if (b >= 'A' && b <= 'Z') return 1;
+        if ((b >= 'a' && b <= 'z') || b == 0xD0 || b == 0xD1) return 0;
+        if ((b >= '0' && b <= '9') || b == '`' || b == '$' || b == '@') return 0;
+    }
+    return 0;
+}
+
 }  // namespace
 
-void build_tables(const std::vector<std::string>& tokens, std::vector<std::uint8_t>& first,
-                  std::vector<std::uint8_t>& last, std::vector<std::uint8_t>& mixed) {
-    first.assign(tokens.size(), kOther);
-    last.assign(tokens.size(), kOther);
-    mixed.assign(tokens.size(), 0);
+std::string decode_token_text(std::string_view token) {
+    std::string out;
+    std::size_t pos = 0;
+    while (pos < token.size()) {
+        out.push_back(static_cast<char>(byte_from_codepoint(read_codepoint(token, pos))));
+    }
+    return out;
+}
+
+void build_tables(const std::vector<std::string>& tokens, Tables& out) {
+    out.first.assign(tokens.size(), kOther);
+    out.last.assign(tokens.size(), kOther);
+    out.mixed.assign(tokens.size(), 0);
+    out.first_space.assign(tokens.size(), 0);
+    out.first_letter.assign(tokens.size(), kOther);
+    out.first_upper.assign(tokens.size(), 0);
+    out.first_sep.assign(tokens.size(), 0);
+    out.only_sep.assign(tokens.size(), 0);
+    out.last_break.assign(tokens.size(), 0);
     for (std::size_t id = 0; id < tokens.size(); ++id) {
-        first[id] = first_class(tokens[id]);
-        last[id] = last_class(tokens[id]);
+        out.first[id] = first_class(tokens[id]);
+        out.last[id] = last_class(tokens[id]);
+        out.first_space[id] = first_is_space(tokens[id]) ? 1 : 0;
+        out.first_letter[id] = first_letter_class(tokens[id]);
+        out.first_upper[id] = first_upper_flag(tokens[id]);
+        out.first_sep[id] = first_is_sep(tokens[id]) ? 1 : 0;
+        out.only_sep[id] = only_separators(tokens[id]) ? 1 : 0;
+        out.last_break[id] = last_is_break(tokens[id]) ? 1 : 0;
         bool has_cyrillic = false;
         bool has_latin = false;
         token_scripts(tokens[id], has_cyrillic, has_latin);
-        mixed[id] = has_cyrillic && has_latin ? 1 : 0;
+        out.mixed[id] = has_cyrillic && has_latin ? 1 : 0;
     }
 }
 

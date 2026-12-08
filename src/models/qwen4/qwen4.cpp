@@ -6,6 +6,7 @@
 #include "core/host/check.h"
 #include "core/host/logit_bias.h"
 #include "core/host/math.h"
+#include "core/host/os.h"
 #include "core/host/perf.h"
 #include "models/common/registry.h"
 #include "kernels/qwen4/loop.h"
@@ -189,6 +190,29 @@ void Qwen4Runtime::bind_drafter(draft::Drafter* drafter) {
             tap_slot_[static_cast<std::size_t>(layer_id)] = static_cast<int>(i);
         }
         num_taps_ = static_cast<int>(ids.size());
+    }
+}
+
+void Qwen4Runtime::note_generated(std::span<const int32_t> tokens) {
+    state_->token_history.insert(state_->token_history.end(), tokens.begin(), tokens.end());
+    if (!state_->answer_mode && !weights_->script_token_text.empty()) {
+        for (const int32_t id : tokens) {
+            if (id < 0 || static_cast<std::size_t>(id) >= weights_->script_token_text.size()) continue;
+            state_->recent_text += weights_->script_token_text[static_cast<std::size_t>(id)];
+        }
+        if (state_->recent_text.find("</think") != std::string::npos) {
+            state_->answer_mode = true;
+        }
+        if (state_->recent_text.size() > 64) {
+            state_->recent_text.erase(0, state_->recent_text.size() - 32);
+        }
+    }
+    constexpr std::size_t k_history_cap = 1u << 16;
+    if (state_->token_history.size() > k_history_cap) {
+        state_->token_history.erase(
+            state_->token_history.begin(),
+            state_->token_history.begin() +
+                static_cast<std::ptrdiff_t>(state_->token_history.size() - k_history_cap));
     }
 }
 
@@ -481,6 +505,9 @@ void Qwen4Runtime::allocate_state(int ctx_tokens) {
         state_->host_accept_pinned = reinterpret_cast<kernels::head::AcceptResult*>(p + 192);
         state_->host_draft_count_pinned = reinterpret_cast<int32_t*>(p + 256);
         state_->host_draft_tokens_pinned = reinterpret_cast<int32_t*>(p + 320);
+        state_->host_word_lock_pinned = reinterpret_cast<float*>(p + 384);
+        state_->word_lock_dev = cuda::DeviceBuffer(3 * sizeof(float));
+        state_->dev_word_lock = static_cast<float*>(state_->word_lock_dev.data());
     }
 
     if (state_->has_ple) {
@@ -726,6 +753,12 @@ void Qwen4Runtime::reset_state() {
                                    stream_.get()));
     }
     state_->token_history.clear();
+    state_->word_lock_anchor = 0;
+    state_->answer_mode = false;
+    state_->in_code = false;
+    state_->code_scan_pos = 0;
+    state_->backtick_run = 0;
+    state_->recent_text.clear();
     state_->cur_pos = 0;
     state_->rope_pos_delta = 0;
 }

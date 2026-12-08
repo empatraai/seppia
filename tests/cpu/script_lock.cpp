@@ -46,39 +46,65 @@ std::string to_byte_unicode(std::string_view bytes) {
 
 void test_script_classes() {
     const std::vector<std::string> bytes = {
-        "Тест", "hello", " hello", "ТестEffective", "42", "", "привет!",
+        "Тест", "hello", " hello", "ТестEffective", "42", "", "привет!", "слово\n",
+        "_GPU", "_", "snake_case", "\xE2\x80\x94", "\xE2\x80\x94typical",
     };
     std::vector<std::string> tokens;
     tokens.reserve(bytes.size());
     for (const std::string& raw : bytes) tokens.push_back(to_byte_unicode(raw));
 
-    std::vector<std::uint8_t> first;
-    std::vector<std::uint8_t> last;
-    std::vector<std::uint8_t> mixed;
-    models::qwen4::script::build_tables(tokens, first, last, mixed);
+    models::qwen4::script::Tables tables;
+    models::qwen4::script::build_tables(tokens, tables);
 
-    SEPPIA_TEST_EQ(first[0], models::qwen4::script::kCyrillic);
-    SEPPIA_TEST_EQ(last[0], models::qwen4::script::kCyrillic);
-    SEPPIA_TEST_EQ(mixed[0], std::uint8_t{0});
+    SEPPIA_TEST_EQ(tables.first[0], models::qwen4::script::kCyrillic);
+    SEPPIA_TEST_EQ(tables.last[0], models::qwen4::script::kCyrillic);
+    SEPPIA_TEST_EQ(tables.mixed[0], std::uint8_t{0});
+    SEPPIA_TEST_EQ(tables.first_space[0], std::uint8_t{0});
+    SEPPIA_TEST_EQ(tables.first_letter[0], models::qwen4::script::kCyrillic);
+    SEPPIA_TEST_EQ(tables.last_break[0], std::uint8_t{0});
 
-    SEPPIA_TEST_EQ(first[1], models::qwen4::script::kLatin);
-    SEPPIA_TEST_EQ(last[1], models::qwen4::script::kLatin);
+    SEPPIA_TEST_EQ(tables.first[1], models::qwen4::script::kLatin);
+    SEPPIA_TEST_EQ(tables.last[1], models::qwen4::script::kLatin);
+    SEPPIA_TEST_EQ(tables.first_upper[1], std::uint8_t{0});
 
-    SEPPIA_TEST_EQ(first[2], models::qwen4::script::kOther);
-    SEPPIA_TEST_EQ(last[2], models::qwen4::script::kLatin);
+    SEPPIA_TEST_EQ(tables.first[2], models::qwen4::script::kOther);
+    SEPPIA_TEST_EQ(tables.last[2], models::qwen4::script::kLatin);
+    SEPPIA_TEST_EQ(tables.first_space[2], std::uint8_t{1});
+    SEPPIA_TEST_EQ(tables.first_letter[2], models::qwen4::script::kLatin);
 
-    SEPPIA_TEST_EQ(first[3], models::qwen4::script::kCyrillic);
-    SEPPIA_TEST_EQ(last[3], models::qwen4::script::kLatin);
-    SEPPIA_TEST_EQ(mixed[3], std::uint8_t{1});
+    SEPPIA_TEST_EQ(tables.first[3], models::qwen4::script::kCyrillic);
+    SEPPIA_TEST_EQ(tables.last[3], models::qwen4::script::kLatin);
+    SEPPIA_TEST_EQ(tables.mixed[3], std::uint8_t{1});
 
-    SEPPIA_TEST_EQ(first[4], models::qwen4::script::kOther);
-    SEPPIA_TEST_EQ(last[4], models::qwen4::script::kOther);
+    SEPPIA_TEST_EQ(tables.first[4], models::qwen4::script::kOther);
+    SEPPIA_TEST_EQ(tables.last[4], models::qwen4::script::kOther);
 
-    SEPPIA_TEST_EQ(first[5], models::qwen4::script::kOther);
-    SEPPIA_TEST_EQ(last[5], models::qwen4::script::kOther);
+    SEPPIA_TEST_EQ(tables.first[5], models::qwen4::script::kOther);
+    SEPPIA_TEST_EQ(tables.last[5], models::qwen4::script::kOther);
+    SEPPIA_TEST_EQ(tables.last_break[5], std::uint8_t{1});
 
-    SEPPIA_TEST_EQ(first[6], models::qwen4::script::kCyrillic);
-    SEPPIA_TEST_EQ(last[6], models::qwen4::script::kOther);
+    SEPPIA_TEST_EQ(tables.first[6], models::qwen4::script::kCyrillic);
+    SEPPIA_TEST_EQ(tables.last[6], models::qwen4::script::kOther);
+
+    SEPPIA_TEST_EQ(tables.last_break[7], std::uint8_t{1});
+
+    SEPPIA_TEST_EQ(tables.first[8], models::qwen4::script::kOther);
+    SEPPIA_TEST_EQ(tables.first_sep[8], std::uint8_t{1});
+    SEPPIA_TEST_EQ(tables.only_sep[8], std::uint8_t{0});
+    SEPPIA_TEST_EQ(tables.first_letter[8], models::qwen4::script::kLatin);
+    SEPPIA_TEST_EQ(tables.first_upper[8], std::uint8_t{1});
+
+    SEPPIA_TEST_EQ(tables.first_sep[9], std::uint8_t{1});
+    SEPPIA_TEST_EQ(tables.only_sep[9], std::uint8_t{1});
+    SEPPIA_TEST_EQ(tables.last_break[9], std::uint8_t{1});
+
+    SEPPIA_TEST_EQ(tables.first_sep[10], std::uint8_t{0});
+    SEPPIA_TEST_EQ(tables.only_sep[10], std::uint8_t{0});
+    SEPPIA_TEST_EQ(tables.last_break[10], std::uint8_t{0});
+
+    SEPPIA_TEST_EQ(tables.last_break[11], std::uint8_t{1});
+    SEPPIA_TEST_EQ(tables.first_letter[12], models::qwen4::script::kLatin);
+    SEPPIA_TEST_EQ(tables.first_upper[12], std::uint8_t{0});
 }
 
 void test_split_cyrillic_tail() {
@@ -87,14 +113,12 @@ void test_split_cyrillic_tail() {
     tokens.reserve(bytes.size());
     for (const std::string& raw : bytes) tokens.push_back(to_byte_unicode(raw));
 
-    std::vector<std::uint8_t> first;
-    std::vector<std::uint8_t> last;
-    std::vector<std::uint8_t> mixed;
-    models::qwen4::script::build_tables(tokens, first, last, mixed);
+    models::qwen4::script::Tables tables;
+    models::qwen4::script::build_tables(tokens, tables);
 
-    SEPPIA_TEST_EQ(last[0], models::qwen4::script::kCyrillic);
-    SEPPIA_TEST_EQ(first[1], models::qwen4::script::kCyrillic);
-    SEPPIA_TEST_EQ(last[2], models::qwen4::script::kCyrillic);
+    SEPPIA_TEST_EQ(tables.last[0], models::qwen4::script::kCyrillic);
+    SEPPIA_TEST_EQ(tables.first[1], models::qwen4::script::kCyrillic);
+    SEPPIA_TEST_EQ(tables.last[2], models::qwen4::script::kCyrillic);
 }
 
 }  // namespace

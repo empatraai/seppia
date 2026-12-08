@@ -145,8 +145,18 @@ struct Weights {
     cuda::DeviceBuffer script_first;
     cuda::DeviceBuffer script_last;
     cuda::DeviceBuffer script_mixed;
+    cuda::DeviceBuffer script_first_space;
+    cuda::DeviceBuffer script_first_letter;
+    cuda::DeviceBuffer script_first_upper;
+    cuda::DeviceBuffer script_first_sep;
+    cuda::DeviceBuffer script_only_sep;
+    cuda::DeviceBuffer script_last_break;
+    std::vector<std::uint8_t> script_first_host;
+    std::vector<std::string> script_token_text;
     float script_lock_bias = 0.0f;
     bool script_lock = false;
+    float word_lock_bias = 0.0f;
+    bool word_lock = false;
 
     weights::Policy resolved_policy{};
     uint64_t hash = 0;
@@ -277,6 +287,9 @@ struct State {
     } ple_pretouch;
 
     cuda::PinnedHost io_pinned;
+    cuda::DeviceBuffer word_lock_dev;
+    float* dev_word_lock = nullptr;
+    float* host_word_lock_pinned = nullptr;
     int32_t* host_tokens_pinned = nullptr;
     int64_t* host_pos_pinned = nullptr;
     int32_t* host_out_token_pinned = nullptr;
@@ -290,6 +303,12 @@ struct State {
     int ckpt_pos = 0;
     int64_t rope_pos_delta = 0;
     int64_t ckpt_rope_pos_delta = 0;
+    int word_lock_anchor = 0;
+    bool answer_mode = false;
+    bool in_code = false;
+    std::size_t code_scan_pos = 0;
+    int backtick_run = 0;
+    std::string recent_text;
     int last_set_m = 1;
     std::array<int32_t, k_max_decode_m> last_set_tokens{};
 };
@@ -326,6 +345,7 @@ class Qwen4Runtime final : public ModelRuntime {
     std::unique_ptr<draft::Drafter> make_native_drafter(
         draft::Kind kind, const draft::Settings& settings, int max_ctx_tokens) override;
     void bind_drafter(draft::Drafter* drafter) override;
+    void note_generated(std::span<const int32_t> tokens) override;
     void finalize_ctx_and_graphs(int fitted_ctx_tokens) override;
     void reset_state() override;
 
@@ -436,6 +456,7 @@ class Qwen4Runtime final : public ModelRuntime {
                           bool sparse_qsa = true) const;
     void apply_logit_bias(int rows) const;
     void apply_langfix(nn::Ctx& c, const __nv_bfloat16* hidden, int rows) const;
+    void update_word_lock() const;
     const float* run_decode_impl(int m, bool allow_graph, bool record_snapshots);
     void rollback_recurrent_to(int accepted_idx);
     void seal_step_all_layers(int m) const;

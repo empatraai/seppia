@@ -141,6 +141,8 @@ struct Options {
     std::optional<std::filesystem::path> langfix_path;
     std::optional<std::filesystem::path> loop_path;
     float script_lock_bias = 0.0f;
+    float word_lock_bias = 0.0f;
+    int think_end_token = -1;
     int loop_passes = 0;
     int device_index = 0;
     bool use_cuda_graphs = true;

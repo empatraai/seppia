@@ -159,7 +159,7 @@ int serve(int argc, char** argv) {
 #endif
 
     try {
-        const Options options = build_engine_options(ap, ef);
+        Options options = build_engine_options(ap, ef);
         if (options.model_path.empty()) {
             std::cerr << ap.usage() << "seppia serve: error: MODEL path is required\n";
             return 2;
@@ -167,6 +167,7 @@ int serve(int argc, char** argv) {
 
         const auto t_start = std::chrono::steady_clock::now();
         const text::ChatFormat fmt = text::ChatFormat::load(options.model_path);
+        if (options.think_end_token < 0) options.think_end_token = fmt.think_end_id();
         std::unique_ptr<Engine> engine = open_engine(options);
 
         serve::ServerOptions srv_opts;

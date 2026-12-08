@@ -1732,11 +1732,64 @@ void Qwen4Runtime::emit_decode_full(nn::Ctx& c, int m, bool record_snapshots,
                       static_cast<const std::uint8_t*>(weights_->script_mixed.data()),
                       weights_->script_lock_bias, stream_.get());
     }
+    if (weights_->word_lock) {
+        script::word_lock(state_->dev_logits, m, model_.vocab_size, state_->dev_tokens,
+                          static_cast<const std::uint8_t*>(weights_->script_first_letter.data()),
+                          static_cast<const std::uint8_t*>(weights_->script_first_space.data()),
+                          static_cast<const std::uint8_t*>(weights_->script_first_sep.data()),
+                          static_cast<const std::uint8_t*>(weights_->script_only_sep.data()),
+                          static_cast<const std::uint8_t*>(weights_->script_first_upper.data()),
+                          static_cast<const std::uint8_t*>(weights_->script_last_break.data()),
+                          state_->dev_word_lock, stream_.get());
+    }
 }
 
 void Qwen4Runtime::apply_langfix(nn::Ctx& c, const __nv_bfloat16* hidden, int rows) const {
     if (!langfix_ || c.is_measuring() || hidden == nullptr) return;
     langfix_->apply(hidden, rows, state_->dev_logits, stream_.get());
+}
+
+void Qwen4Runtime::update_word_lock() const {
+    if (!weights_->word_lock || state_->dev_word_lock == nullptr) return;
+    if (!state_->answer_mode && cfg_.think_end_token >= 0) {
+        const std::size_t scan = std::min<std::size_t>(state_->token_history.size(), 8);
+        for (std::size_t i = 0; i < scan; ++i) {
+            if (state_->token_history[state_->token_history.size() - 1 - i] ==
+                cfg_.think_end_token) {
+                state_->answer_mode = true;
+                break;
+            }
+        }
+    }
+    if (!weights_->script_token_text.empty()) {
+        if (state_->code_scan_pos > state_->token_history.size()) {
+            state_->code_scan_pos = 0;
+            state_->in_code = false;
+            state_->backtick_run = 0;
+        }
+        for (; state_->code_scan_pos < state_->token_history.size(); ++state_->code_scan_pos) {
+            const int32_t id = state_->token_history[state_->code_scan_pos];
+            if (id < 0 || static_cast<std::size_t>(id) >= weights_->script_token_text.size())
+                continue;
+            for (const char ch : weights_->script_token_text[static_cast<std::size_t>(id)]) {
+                if (ch == '`') {
+                    if (++state_->backtick_run >= 3) {
+                        state_->in_code = !state_->in_code;
+                        state_->backtick_run = 0;
+                    }
+                } else {
+                    state_->backtick_run = 0;
+                }
+            }
+        }
+    }
+    float* pens = state_->host_word_lock_pinned;
+    const bool answer = state_->answer_mode && !state_->in_code;
+    pens[0] = (answer && state_->word_lock_anchor > 0) ? weights_->word_lock_bias : 0.0f;
+    pens[1] = (answer && state_->word_lock_anchor < 0) ? weights_->word_lock_bias : 0.0f;
+    pens[2] = (answer && state_->word_lock_anchor != 0) ? weights_->word_lock_bias : 0.0f;
+    CUDA_CHECK(cudaMemcpyAsync(state_->dev_word_lock, pens, 3 * sizeof(float),
+                               cudaMemcpyHostToDevice, stream_.get()));
 }
 
 void Qwen4Runtime::apply_logit_bias(int rows) const {
@@ -1761,6 +1814,8 @@ const float* Qwen4Runtime::run_decode_impl(int m, bool allow_graph, bool record_
         stage_ple_async(tok_span, prev_span);
         state_->ple_ready_event.wait(stream_.get());
     }
+
+    if (weights_->word_lock) update_word_lock();
 
     const bool use_graph = allow_graph && graphs_enabled_;
     const int idx_budget = model_.indexer_budget > 0 ? model_.indexer_budget : k_idx_budget;
@@ -1826,6 +1881,47 @@ PrefillResult Qwen4Runtime::prefill(const PrefillRequest& req, draft::Drafter* d
 
     if (req.start_pos < static_cast<int>(state_->token_history.size())) {
         state_->token_history.resize(static_cast<std::size_t>(req.start_pos));
+    }
+
+    if (weights_->word_lock) {
+        int cyrillic = 0;
+        int latin = 0;
+        const std::size_t lookback = std::min<std::size_t>(req.tokens.size(), 256);
+        for (std::size_t i = 0; i < lookback; ++i) {
+            const int32_t id = req.tokens[req.tokens.size() - 1 - i];
+            if (id < 0 || static_cast<std::size_t>(id) >= weights_->script_first_host.size()) continue;
+            const std::uint8_t cls = weights_->script_first_host[static_cast<std::size_t>(id)];
+            cyrillic += cls == script::kCyrillic;
+            latin += cls == script::kLatin;
+        }
+        if (cfg_.think_end_token < 0) {
+            state_->answer_mode = true;
+        } else {
+            for (const int32_t id : req.tokens) {
+                if (id == cfg_.think_end_token) {
+                    state_->answer_mode = true;
+                    break;
+                }
+            }
+            if (!state_->answer_mode && !weights_->script_token_text.empty()) {
+                std::string tail;
+                const std::size_t lookback_tokens = std::min<std::size_t>(req.tokens.size(), 32);
+                for (std::size_t i = 0; i < lookback_tokens; ++i) {
+                    const int32_t id = req.tokens[req.tokens.size() - 1 - i];
+                    if (id < 0 || static_cast<std::size_t>(id) >= weights_->script_token_text.size())
+                        continue;
+                    tail += weights_->script_token_text[static_cast<std::size_t>(id)];
+                }
+                if (tail.find("</think") != std::string::npos) state_->answer_mode = true;
+            }
+        }
+        if (cyrillic >= 4 && cyrillic * 2 >= latin) {
+            state_->word_lock_anchor = 1;
+        } else if (latin >= 4 && latin >= 2 * cyrillic) {
+            state_->word_lock_anchor = -1;
+        } else {
+            state_->word_lock_anchor = 0;
+        }
     }
 
     const bool has_images = !req.images.empty();
@@ -2013,6 +2109,28 @@ PrefillResult Qwen4Runtime::prefill(const PrefillRequest& req, draft::Drafter* d
             make_lm_head().forward(c, final_h, {state_->dev_logits, 1, model_.vocab_size});
             apply_langfix(c, final_h.data, 1);
             apply_logit_bias(1);
+            const int32_t last_token = safe_toks[n - 1];
+            CUDA_CHECK(cudaMemcpyAsync(state_->dev_tokens, &last_token, sizeof(int32_t),
+                                       cudaMemcpyHostToDevice, c.stream));
+            if (weights_->script_lock) {
+                script::apply(state_->dev_logits, 1, model_.vocab_size, state_->dev_tokens,
+                              static_cast<const std::uint8_t*>(weights_->script_first.data()),
+                              static_cast<const std::uint8_t*>(weights_->script_last.data()),
+                              static_cast<const std::uint8_t*>(weights_->script_mixed.data()),
+                              weights_->script_lock_bias, c.stream);
+            }
+            if (weights_->word_lock) {
+                update_word_lock();
+                script::word_lock(
+                    state_->dev_logits, 1, model_.vocab_size, state_->dev_tokens,
+                    static_cast<const std::uint8_t*>(weights_->script_first_letter.data()),
+                    static_cast<const std::uint8_t*>(weights_->script_first_space.data()),
+                    static_cast<const std::uint8_t*>(weights_->script_first_sep.data()),
+                    static_cast<const std::uint8_t*>(weights_->script_only_sep.data()),
+                    static_cast<const std::uint8_t*>(weights_->script_first_upper.data()),
+                    static_cast<const std::uint8_t*>(weights_->script_last_break.data()),
+                    state_->dev_word_lock, c.stream);
+            }
         }
 
         if (active_drafter != nullptr) {

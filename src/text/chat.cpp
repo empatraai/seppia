@@ -603,6 +603,8 @@ ChatFormat ChatFormat::load(const std::filesystem::path& model_path) {
   return from_parts(Tokenizer::load(model_path), tmpl);
 }
 
+std::int32_t ChatFormat::think_end_id() const noexcept { return data_->think_end; }
+
 const Tokenizer& ChatFormat::tokenizer() const { return data_->tokenizer; }
 
 std::vector<int32_t> ChatFormat::stop_ids() const {

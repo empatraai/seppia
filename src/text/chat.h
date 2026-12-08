@@ -225,6 +225,7 @@ class ChatFormat {
   std::vector<int32_t> no_thinking_prefill() const;
   std::string decode(std::span<const int32_t> ids) const;
   const Tokenizer& tokenizer() const;
+  std::int32_t think_end_id() const noexcept;
 
  private:
   explicit ChatFormat(std::shared_ptr<const detail::FormatData> data) : data_(std::move(data)) {}

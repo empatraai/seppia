@@ -1154,36 +1154,73 @@ std::unique_ptr<Weights> load_weights(const RuntimeConfig& cfg, const ModelConfi
                              bundle.contains("mtp.layers.0.self_attn.q_proj.weight");
     }
 
-    if (cfg.script_lock_bias > 0.0f) {
+    if (cfg.script_lock_bias > 0.0f || cfg.word_lock_bias > 0.0f) {
         const gguf::File* g = bundle.gguf();
         const auto* tokens = g != nullptr ? g->kv_string_array("tokenizer.ggml.tokens") : nullptr;
         if (tokens != nullptr && tokens->size() == static_cast<std::size_t>(vocab)) {
-            std::vector<std::uint8_t> first;
-            std::vector<std::uint8_t> last;
-            std::vector<std::uint8_t> mixed;
-            script::build_tables(*tokens, first, last, mixed);
+            script::Tables tables;
+            script::build_tables(*tokens, tables);
+            if (cfg.think_end_token >= 0 &&
+                static_cast<std::size_t>(cfg.think_end_token) < tables.last_break.size()) {
+                tables.last_break[static_cast<std::size_t>(cfg.think_end_token)] = 1;
+            }
             std::size_t latin = 0;
             std::size_t cyrillic = 0;
-            std::size_t mixed_count = 0;
-            for (std::size_t id = 0; id < first.size(); ++id) {
-                latin += first[id] == script::kLatin;
-                cyrillic += first[id] == script::kCyrillic;
-                mixed_count += mixed[id] != 0;
+            std::size_t space = 0;
+            std::size_t sep = 0;
+            std::size_t brk = 0;
+            for (std::size_t id = 0; id < tables.first.size(); ++id) {
+                latin += tables.first[id] == script::kLatin;
+                cyrillic += tables.first[id] == script::kCyrillic;
+                space += tables.first_space[id] != 0;
+                sep += tables.first_sep[id] != 0;
+                brk += tables.last_break[id] != 0;
             }
-            w->script_first = cuda::DeviceBuffer(first.size());
-            w->script_last = cuda::DeviceBuffer(last.size());
-            w->script_mixed = cuda::DeviceBuffer(mixed.size());
-            w->script_first.copy_from_host_async(first.data(), first.size(), stream);
-            w->script_last.copy_from_host_async(last.data(), last.size(), stream);
-            w->script_mixed.copy_from_host_async(mixed.data(), mixed.size(), stream);
+            w->script_first = cuda::DeviceBuffer(tables.first.size());
+            w->script_last = cuda::DeviceBuffer(tables.last.size());
+            w->script_mixed = cuda::DeviceBuffer(tables.mixed.size());
+            w->script_first_space = cuda::DeviceBuffer(tables.first_space.size());
+            w->script_first_letter = cuda::DeviceBuffer(tables.first_letter.size());
+            w->script_first_upper = cuda::DeviceBuffer(tables.first_upper.size());
+            w->script_first_sep = cuda::DeviceBuffer(tables.first_sep.size());
+            w->script_only_sep = cuda::DeviceBuffer(tables.only_sep.size());
+            w->script_last_break = cuda::DeviceBuffer(tables.last_break.size());
+            w->script_first.copy_from_host_async(tables.first.data(), tables.first.size(), stream);
+            w->script_last.copy_from_host_async(tables.last.data(), tables.last.size(), stream);
+            w->script_mixed.copy_from_host_async(tables.mixed.data(), tables.mixed.size(), stream);
+            w->script_first_space.copy_from_host_async(tables.first_space.data(),
+                                                       tables.first_space.size(), stream);
+            w->script_first_letter.copy_from_host_async(tables.first_letter.data(),
+                                                        tables.first_letter.size(), stream);
+            w->script_first_upper.copy_from_host_async(tables.first_upper.data(),
+                                                       tables.first_upper.size(), stream);
+            w->script_first_sep.copy_from_host_async(tables.first_sep.data(),
+                                                     tables.first_sep.size(), stream);
+            w->script_only_sep.copy_from_host_async(tables.only_sep.data(), tables.only_sep.size(),
+                                                    stream);
+            w->script_last_break.copy_from_host_async(tables.last_break.data(),
+                                                      tables.last_break.size(), stream);
+            w->script_first_host = std::move(tables.first);
+            if (cfg.word_lock_bias > 0.0f) {
+                w->script_token_text.reserve(tokens->size());
+                for (const std::string& token : *tokens) {
+                    w->script_token_text.push_back(script::decode_token_text(token));
+                }
+            }
             w->script_lock_bias = cfg.script_lock_bias;
-            w->script_lock = true;
+            w->script_lock = cfg.script_lock_bias > 0.0f;
+            w->word_lock_bias = cfg.word_lock_bias;
+            w->word_lock = cfg.word_lock_bias > 0.0f;
             cuda::sync_setup(stream);
             std::fprintf(stderr,
-                         "seppia[qwen4]: script-lock %.2f (%zu latin / %zu cyrillic first, %zu mixed tokens)\n",
-                         static_cast<double>(cfg.script_lock_bias), latin, cyrillic, mixed_count);
+                         "seppia[qwen4]: script tables: %zu latin / %zu cyrillic first, "
+                         "%zu space-start / %zu sep-start / %zu break-end tokens "
+                         "(script-lock %.2f, word-lock %.2f)\n",
+                         latin, cyrillic, space, sep, brk,
+                         static_cast<double>(cfg.script_lock_bias),
+                         static_cast<double>(cfg.word_lock_bias));
         } else {
-            std::fprintf(stderr, "seppia[qwen4]: script-lock disabled: tokenizer vocab mismatch\n");
+            std::fprintf(stderr, "seppia[qwen4]: script tables disabled: tokenizer vocab mismatch\n");
         }
     }
 

@@ -61,6 +61,8 @@ struct RuntimeConfig {
     std::optional<std::filesystem::path> langfix_path;
     std::optional<std::filesystem::path> loop_path;
     float script_lock_bias = 0.0f;
+    float word_lock_bias = 0.0f;
+    int think_end_token = -1;
     int loop_passes = 0;
     bool vision_disabled = false;
     ModelConfig model = ModelConfig::inkling2_mini();
@@ -126,6 +128,7 @@ class ModelRuntime {
         return nullptr;
     }
     virtual void bind_drafter(draft::Drafter* drafter) = 0;
+    virtual void note_generated(std::span<const int32_t> tokens) { (void)tokens; }
     virtual void finalize_ctx_and_graphs(int fitted_ctx_tokens) = 0;
     virtual void reset_state() = 0;
 

@@ -72,3 +72,63 @@ script-lock 100: Тест Effective
 The lock is independent of the drafter: the penalty is applied to the target logits of every
 verification row, so a drafted token that would glue scripts is rejected by the normal
 speculative-decoding acceptance rule.
+# Word lock
+
+`script_lock` fixes corruptions inside a word. It does not see a **separate** English word in the
+middle of Russian prose (`более thirteen миллионов`, `в центре located`): the word starts after a
+space, so it is a legitimate boundary for the script lock. `word_lock` adds a second, softer rule on
+top: when the answer is Russian and the model is about to start a new word, tokens of the opposite
+script receive a penalty.
+
+The anchor is the prompt: the last 256 prompt tokens vote for the answer language
+(`cyrillic >= 4 && cyrillic * 2 >= latin` → Russian; the mirrored rule → English). The lock is only
+armed in the answer part, after the thinking block (`<|end_of_thought|>`), so English reasoning is
+never touched.
+
+Rules, applied to every decode row and to the last prefill row (the first token of the answer):
+
+* **Word start** is a token that begins with a space, with `_` (byte-level BPE `Ġ` counts as a
+  space), or that follows a token ending with a space, newline, tab, `_`, `-`, `:`, `;`, `—` or `–`.
+* At a word start, a token whose first letter is **lowercase Latin** loses the full bias
+  (`1000`) when the anchor is Russian. This kills `thirteen`, `located`, `typically` but keeps
+  normal Russian terms.
+* A token whose first letter is **uppercase Latin** (`GPU`, `NVIDIA`, `Python`) is allowed: proper
+  nouns and technology names are legitimate in Russian text, and banning them made the model
+  produce `на.python` and `ГП`.
+* Tokens that consist only of `_` lose the full bias in prose: the model used a bare `_` as a
+  word separator after its first trick (`Как_GPU_…) was blocked.
+* Code blocks are exempt: the lock tracks ```` ``` ```` fences in the generated history and turns
+  itself off inside a fence, so `def fibonacci_up_to(n):` and table cells with identifiers survive.
+  Inline code that starts with a backtick is not classified at all.
+* Punctuation is skipped when looking for the first letter (`—typically` is treated as `typically`),
+  but backtick, `$` and `@` stop the scan, which keeps shell/`$VAR` snippets intact.
+
+## Usage
+
+```
+seppia serve model.gguf --script-lock 100 --word-lock 1000 ...
+```
+
+or `SEPPIA_SCRIPT_LOCK=100`, `SEPPIA_WORD_LOCK=1000`. `word_lock` requires the tokenizer tables and
+is a no-op without them. `1000` is effectively a hard ban for lowercase starts.
+
+## Measurements
+
+20 runs, 5 Russian prompts × 4 seeds, thinking off, `max_tokens=700`, same sampler:
+
+| variant | glued distortions | mixed words | Latin words / total |
+| --- | --- | --- | --- |
+| base | 4 | 27 | 510 / 5165 |
+| script-lock 100 | 0 | 29 | 426 / 5106 |
+| script-lock 100 + word-lock 1000 | **0** | 18 | **267 / 5257** |
+
+The remaining "mixed" words are hyphenated technical compounds (`GPU-код`, `AI-кластеров`), not
+distortions. CJK characters: 0 in every variant.
+
+Functional checks with the same binary:
+
+```
+"Напиши на Python функцию…"      -> "# Числа Фибоначчи до `n` на Python", clean Python block
+"…как GPU делит работу на варпы" -> Russian text, terms only in parentheses; no `_`, no `typically`
+"Напиши … о Москве" × 5 seeds    -> 0 English words, 0 CJK
+```

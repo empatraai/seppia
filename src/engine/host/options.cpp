@@ -162,6 +162,9 @@ Options options_from_env(Options base) {
     if (const std::string v = env::str("SEPPIA_SCRIPT_LOCK"); !v.empty()) {
         base.script_lock_bias = parse::number<float>("SEPPIA_SCRIPT_LOCK", v, v);
     }
+    if (const std::string v = env::str("SEPPIA_WORD_LOCK"); !v.empty()) {
+        base.word_lock_bias = parse::number<float>("SEPPIA_WORD_LOCK", v, v);
+    }
     if (const std::string v = env::str("SEPPIA_DEVICE"); !v.empty()) {
         base.device_index = parse::number<int>("SEPPIA_DEVICE", v, v);
     }

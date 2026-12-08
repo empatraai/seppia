@@ -393,6 +393,7 @@ ChatRequest parse_request(const Json& body, const text::ChatFormat& fmt, int max
     }
 
     req.max_new_tokens = static_cast<int>(std::min(max_tokens.value_or(room), room));
+    req.answer_anchor = rendered.answer_anchor;
     if (tools_ref.is_array()) req.tools = tools_ref;
     req.prompt_ids = std::move(rendered.ids);
     req.prefill_ids = std::move(rendered.prefill_ids);

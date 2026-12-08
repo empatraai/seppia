@@ -132,3 +132,23 @@ Functional checks with the same binary:
 "…как GPU делит работу на варпы" -> Russian text, terms only in parentheses; no `_`, no `typically`
 "Напиши … о Москве" × 5 seeds    -> 0 English words, 0 CJK
 ```
+
+## Agent loops
+
+The first version of the anchor counted scripts over the last 256 rendered tokens. In an agent loop
+the last message is the tool result — usually English JSON — so the anchor flipped to English and
+the lock punished Russian in the final answer. The anchor is now computed in the chat layer from
+the **last user message** (letters only, `cyr >= 8 && cyr*2 >= lat` → Russian, mirrored rule →
+English) and travels with the request (`ChatRequest.answer_anchor` → `Job` → `Prompt` →
+`ModelRuntime::set_answer_anchor`). The token heuristic stays only as a fallback when the request
+does not carry an anchor (raw completions, bench).
+
+Tool calls are exempt in two ways:
+
+* tokens starting with `<` are markup (`<tool_call>`, `</tool_call>`, `<|im_start|>`) and are never
+  classified as a Latin word start;
+* after `<tool_call>` the lock turns itself off until `</tool_call>`, so JSON arguments and English
+  queries inside the call are untouched. ` ` fences keep the same behaviour for code.
+
+Verified on a two-step agent loop: after an English JSON tool result the answer stays Russian
+(`В Москве сейчас снег, температура −3°C`), zero Latin words, zero CJK.

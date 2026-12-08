@@ -193,6 +193,8 @@ void Qwen4Runtime::bind_drafter(draft::Drafter* drafter) {
     }
 }
 
+void Qwen4Runtime::set_answer_anchor(int anchor) { state_->prompt_anchor = anchor; }
+
 void Qwen4Runtime::note_generated(std::span<const int32_t> tokens) {
     state_->token_history.insert(state_->token_history.end(), tokens.begin(), tokens.end());
     if (!state_->answer_mode && !weights_->script_token_text.empty()) {
@@ -756,6 +758,7 @@ void Qwen4Runtime::reset_state() {
     state_->word_lock_anchor = 0;
     state_->answer_mode = false;
     state_->in_code = false;
+    state_->in_tool = false;
     state_->code_scan_pos = 0;
     state_->backtick_run = 0;
     state_->recent_text.clear();

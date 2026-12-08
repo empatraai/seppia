@@ -30,7 +30,8 @@ struct JobBatch {
 class Job {
   public:
     Job(std::vector<int32_t>&& prompt_ids, int max_new_tokens, Sampling sampling,
-        std::vector<PromptImage>&& images = {}, int priority = 2, uint64_t affinity = 0);
+        std::vector<PromptImage>&& images = {}, int priority = 2, uint64_t affinity = 0,
+        int answer_anchor = 0);
 
     Job(const Job&) = delete;
     Job& operator=(const Job&) = delete;
@@ -42,6 +43,7 @@ class Job {
     const Sampling sampling;
     const int priority;
     const uint64_t affinity;
+    const int answer_anchor;
     const Clock::time_point submitted_at;
 
     void cancel() noexcept { cancel_.store(true, std::memory_order_release); }

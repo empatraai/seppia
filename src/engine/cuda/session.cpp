@@ -124,6 +124,7 @@ void Session::reset_all() {
 Session::PrefillOutcome Session::prepare_and_prefill(const Prompt& prompt, CancelToken cancel) {
     const std::span<const int32_t> ids = prompt.ids;
     SEPPIA_CHECK(!ids.empty(), "Session::prepare_and_prefill: prompt is empty");
+    runtime_.set_answer_anchor(prompt.answer_anchor);
     const std::size_t n = ids.size();
 
     const bool can_extend =

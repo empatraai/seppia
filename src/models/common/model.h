@@ -129,6 +129,7 @@ class ModelRuntime {
     }
     virtual void bind_drafter(draft::Drafter* drafter) = 0;
     virtual void note_generated(std::span<const int32_t> tokens) { (void)tokens; }
+    virtual void set_answer_anchor(int anchor) { (void)anchor; }
     virtual void finalize_ctx_and_graphs(int fitted_ctx_tokens) = 0;
     virtual void reset_state() = 0;
 

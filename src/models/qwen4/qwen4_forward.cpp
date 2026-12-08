@@ -1771,7 +1771,16 @@ void Qwen4Runtime::update_word_lock() const {
             const int32_t id = state_->token_history[state_->code_scan_pos];
             if (id < 0 || static_cast<std::size_t>(id) >= weights_->script_token_text.size())
                 continue;
-            for (const char ch : weights_->script_token_text[static_cast<std::size_t>(id)]) {
+            const std::string& text = weights_->script_token_text[static_cast<std::size_t>(id)];
+            if (text == "<tool_call>") {
+                state_->in_tool = true;
+                continue;
+            }
+            if (text == "</tool_call>") {
+                state_->in_tool = false;
+                continue;
+            }
+            for (const char ch : text) {
                 if (ch == '`') {
                     if (++state_->backtick_run >= 3) {
                         state_->in_code = !state_->in_code;
@@ -1784,7 +1793,7 @@ void Qwen4Runtime::update_word_lock() const {
         }
     }
     float* pens = state_->host_word_lock_pinned;
-    const bool answer = state_->answer_mode && !state_->in_code;
+    const bool answer = state_->answer_mode && !state_->in_code && !state_->in_tool;
     pens[0] = (answer && state_->word_lock_anchor > 0) ? weights_->word_lock_bias : 0.0f;
     pens[1] = (answer && state_->word_lock_anchor < 0) ? weights_->word_lock_bias : 0.0f;
     pens[2] = (answer && state_->word_lock_anchor != 0) ? weights_->word_lock_bias : 0.0f;
@@ -1884,15 +1893,24 @@ PrefillResult Qwen4Runtime::prefill(const PrefillRequest& req, draft::Drafter* d
     }
 
     if (weights_->word_lock) {
-        int cyrillic = 0;
-        int latin = 0;
-        const std::size_t lookback = std::min<std::size_t>(req.tokens.size(), 256);
-        for (std::size_t i = 0; i < lookback; ++i) {
-            const int32_t id = req.tokens[req.tokens.size() - 1 - i];
-            if (id < 0 || static_cast<std::size_t>(id) >= weights_->script_first_host.size()) continue;
-            const std::uint8_t cls = weights_->script_first_host[static_cast<std::size_t>(id)];
-            cyrillic += cls == script::kCyrillic;
-            latin += cls == script::kLatin;
+        state_->word_lock_anchor = state_->prompt_anchor;
+        if (state_->word_lock_anchor == 0) {
+            int cyrillic = 0;
+            int latin = 0;
+            const std::size_t lookback = std::min<std::size_t>(req.tokens.size(), 256);
+            for (std::size_t i = 0; i < lookback; ++i) {
+                const int32_t id = req.tokens[req.tokens.size() - 1 - i];
+                if (id < 0 || static_cast<std::size_t>(id) >= weights_->script_first_host.size())
+                    continue;
+                const std::uint8_t cls = weights_->script_first_host[static_cast<std::size_t>(id)];
+                cyrillic += cls == script::kCyrillic;
+                latin += cls == script::kLatin;
+            }
+            if (cyrillic >= 4 && cyrillic * 2 >= latin) {
+                state_->word_lock_anchor = 1;
+            } else if (latin >= 4 && latin >= 2 * cyrillic) {
+                state_->word_lock_anchor = -1;
+            }
         }
         if (cfg_.think_end_token < 0) {
             state_->answer_mode = true;
@@ -1914,13 +1932,6 @@ PrefillResult Qwen4Runtime::prefill(const PrefillRequest& req, draft::Drafter* d
                 }
                 if (tail.find("</think") != std::string::npos) state_->answer_mode = true;
             }
-        }
-        if (cyrillic >= 4 && cyrillic * 2 >= latin) {
-            state_->word_lock_anchor = 1;
-        } else if (latin >= 4 && latin >= 2 * cyrillic) {
-            state_->word_lock_anchor = -1;
-        } else {
-            state_->word_lock_anchor = 0;
         }
     }
 

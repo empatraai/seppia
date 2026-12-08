@@ -35,6 +35,7 @@ struct ImageOptions {
 };
 
 struct ChatRequest {
+    int answer_anchor = 0;
     std::vector<int32_t> prompt_ids;
     std::vector<int32_t> prefill_ids;
     std::vector<PromptImage> images;

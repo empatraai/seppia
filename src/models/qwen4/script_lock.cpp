@@ -120,7 +120,7 @@ std::uint8_t first_letter_class(std::string_view text) noexcept {
         if (b >= 'A' && b <= 'Z') return kLatin;
         if (b >= 'a' && b <= 'z') return kLatin;
         if (b == 0xD0 || b == 0xD1) return kCyrillic;
-        if ((b >= '0' && b <= '9') || b == '`' || b == '$' || b == '@') return kOther;
+        if ((b >= '0' && b <= '9') || b == '`' || b == '$' || b == '@' || b == '<') return kOther;
     }
     return kOther;
 }

@@ -623,6 +623,53 @@ std::vector<int32_t> ChatFormat::no_thinking_prefill() const {
 
 std::string ChatFormat::decode(std::span<const int32_t> ids) const { return data_->tokenizer.decode_lossy(ids); }
 
+namespace {
+
+int language_anchor_of(const Json& messages) noexcept {
+  if (!messages.is_array()) return 0;
+  for (auto it = messages.rbegin(); it != messages.rend(); ++it) {
+    if (!it->is_object()) continue;
+    const auto role = it->find("role");
+    if (role == it->end() || !role->is_string() ||
+        role->get_ref<const std::string&>() != "user") {
+      continue;
+    }
+    const auto content = it->find("content");
+    if (content == it->end()) continue;
+    std::string text;
+    if (content->is_string()) {
+      text = content->get<std::string>();
+    } else if (content->is_array()) {
+      for (const Json& part : *content) {
+        if (!part.is_object()) continue;
+        const auto t = part.find("text");
+        if (t != part.end() && t->is_string()) text += t->get<std::string>();
+      }
+    }
+    int cyr = 0;
+    int lat = 0;
+    for (std::size_t i = 0; i < text.size();) {
+      const auto b = static_cast<std::uint8_t>(text[i]);
+      if (b < 0x80) {
+        const char c = static_cast<char>(b);
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) ++lat;
+        ++i;
+      } else if (b == 0xD0 || b == 0xD1) {
+        ++cyr;
+        i += 2;
+      } else {
+        ++i;
+      }
+    }
+    if (cyr >= 8 && cyr * 2 >= lat) return 1;
+    if (lat >= 8 && lat >= 2 * cyr) return -1;
+    return 0;
+  }
+  return 0;
+}
+
+}  // namespace
+
 RenderedPrompt ChatFormat::render(const Json& messages, const Json& tools, const ChatOptions& options) const {
   Json msgs = normalize_messages_impl(messages, true);
   if (!tools.is_null() && !tools.is_array()) throw ChatError("'tools' must be a list", "tools");
@@ -669,6 +716,7 @@ RenderedPrompt ChatFormat::render(const Json& messages, const Json& tools, const
   context["reasoning_effort"] = effort;
 
   RenderedPrompt prompt;
+  prompt.answer_anchor = language_anchor_of(context["messages"]);
   std::string_view chatml_level;
   if (data_->is_chatml) {
     chatml_level = chatml_effort(effort, py::truthy(options.enable_thinking));

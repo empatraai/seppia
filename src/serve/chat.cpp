@@ -387,7 +387,8 @@ void ChatService::handle_completions(const httplib::Request& req, httplib::Respo
 void ChatService::complete(const httplib::Request& req, httplib::Response& res, ChatRequest request) {
     auto job = std::make_shared<Job>(std::move(request.prompt_ids), request.max_new_tokens,
                                      request.sampling, std::move(request.images),
-                                     request.priority, request.affinity);
+                                     request.priority, request.affinity,
+                                     request.answer_anchor);
     if (!scheduler_.submit(job)) {
         res.set_header("Retry-After", "1");
         send_error(res, 503, "server busy: request queue is full");
@@ -623,7 +624,8 @@ void ChatService::run_responses(const httplib::Request& req, httplib::Response& 
                                 bool parallel) {
     auto job = std::make_shared<Job>(std::move(request.prompt_ids), request.max_new_tokens,
                                      request.sampling, std::move(request.images),
-                                     request.priority, request.affinity);
+                                     request.priority, request.affinity,
+                                     request.answer_anchor);
     if (!scheduler_.submit(job)) {
         res.set_header("Retry-After", "1");
         send_error(res, 503, "server busy: request queue is full");
@@ -904,7 +906,8 @@ void ChatService::start_background(const std::string& id, ChatRequest request, J
                                    bool store, Json metadata, bool parallel) {
     auto job = std::make_shared<Job>(std::move(request.prompt_ids), request.max_new_tokens,
                                      request.sampling, std::move(request.images),
-                                     request.priority, request.affinity);
+                                     request.priority, request.affinity,
+                                     request.answer_anchor);
     if (!scheduler_.submit(job)) throw std::runtime_error("server busy: request queue is full");
     text::StreamOptions opts;
     opts.stop = std::move(request.stop);
@@ -1013,7 +1016,8 @@ void ChatService::run_messages(const httplib::Request& req, httplib::Response& r
                                ChatRequest request, bool thinking) {
     auto job = std::make_shared<Job>(std::move(request.prompt_ids), request.max_new_tokens,
                                      request.sampling, std::move(request.images),
-                                     request.priority, request.affinity);
+                                     request.priority, request.affinity,
+                                     request.answer_anchor);
     if (!scheduler_.submit(job)) {
         res.set_header("Retry-After", "1");
         send_error(res, 503, "server busy: request queue is full");

@@ -37,7 +37,8 @@ void log_request(const Job& job, const GenerateStats& st) {
 }  // namespace
 
 Job::Job(std::vector<int32_t>&& prompt_ids_in, int max_new_tokens_in, Sampling sampling_in,
-         std::vector<PromptImage>&& images_in, int priority_in, uint64_t affinity_in)
+         std::vector<PromptImage>&& images_in, int priority_in, uint64_t affinity_in,
+         int answer_anchor_in)
     : id("chatcmpl-" + random_hex32()),
       prompt_ids(std::move(prompt_ids_in)),
       images(std::move(images_in)),
@@ -45,6 +46,7 @@ Job::Job(std::vector<int32_t>&& prompt_ids_in, int max_new_tokens_in, Sampling s
       sampling(sampling_in),
       priority(priority_in),
       affinity(affinity_in),
+      answer_anchor(answer_anchor_in),
       submitted_at(Clock::now()) {}
 
 std::optional<Clock::time_point> Job::started_at() const {
@@ -330,7 +332,8 @@ bool Scheduler::step_slot(int index) {
 
     try {
         if (!started) {
-            engine_.slot_begin(index, Prompt{job->prompt_ids, job->images}, job->max_new_tokens,
+            engine_.slot_begin(index, Prompt{job->prompt_ids, job->images, job->answer_anchor},
+                               job->max_new_tokens,
                                job->sampling, stop_list_, job->cancel_token());
             std::lock_guard lock(mu_);
             slots_[static_cast<std::size_t>(index)].started = true;
@@ -407,7 +410,7 @@ void Scheduler::run_job(Job& job) {
     };
 
     try {
-        const Prompt prompt{job.prompt_ids, job.images};
+        const Prompt prompt{job.prompt_ids, job.images, job.answer_anchor};
         const GenerateStats st = engine_.generate(
             prompt, job.max_new_tokens, job.sampling, stop_list_, on_tokens, job.cancel_token());
         job.record_stats(st);

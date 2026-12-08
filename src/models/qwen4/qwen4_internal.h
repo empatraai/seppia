@@ -303,9 +303,11 @@ struct State {
     int ckpt_pos = 0;
     int64_t rope_pos_delta = 0;
     int64_t ckpt_rope_pos_delta = 0;
+    int prompt_anchor = 0;
     int word_lock_anchor = 0;
     bool answer_mode = false;
     bool in_code = false;
+    bool in_tool = false;
     std::size_t code_scan_pos = 0;
     int backtick_run = 0;
     std::string recent_text;
@@ -346,6 +348,7 @@ class Qwen4Runtime final : public ModelRuntime {
         draft::Kind kind, const draft::Settings& settings, int max_ctx_tokens) override;
     void bind_drafter(draft::Drafter* drafter) override;
     void note_generated(std::span<const int32_t> tokens) override;
+    void set_answer_anchor(int anchor) override;
     void finalize_ctx_and_graphs(int fitted_ctx_tokens) override;
     void reset_state() override;
 
